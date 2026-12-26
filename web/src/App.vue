@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  ArrowRight, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ClipboardCheck,
+  ArrowRight, ChartColumn, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ClipboardCheck,
   FileText, Inbox, Layers, ListChecks, Menu, Plus, RefreshCw, Search, Send, ShieldCheck, X,
 } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
+import DeliveryInsights from './DeliveryInsights.vue'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
 import { channelIds, channels, localTime, request, stages, type Channel, type Stage, type Task, type Template } from './relay'
 
-type Page = 'tasks' | 'templates'
+const pages = {
+  tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
+  templates: { title: '消息模板', description: '选择预设内容，快速创建群发任务。' },
+  insights: { title: '投递分析', description: '核对首次投递、重试恢复和仍未送达的收件人。' },
+}
+type Page = keyof typeof pages
 type Filter = Stage | 'ALL' | 'AUDIT'
 const tasks = ref<Task[]>([])
 const templates = ref<Template[]>([])
@@ -32,7 +38,7 @@ const pageSize = 8
 const loading = ref(false)
 const ready = ref(false)
 const error = ref('')
-const title = computed(() => page.value === 'tasks' ? '群发任务' : '消息模板')
+const title = computed(() => pages[page.value].title)
 const counts = computed(() => {
   const list = tasks.value
   return [
@@ -123,7 +129,7 @@ const nextCheck = new WeakMap<Task, number>()
 let pollTimer: number | undefined
 let polling = false
 function canCheck(task: Task) {
-  if (loading.value || document.hidden || page.value !== 'tasks') return false
+  if (loading.value || document.hidden || page.value === 'templates') return false
   if (modal.value === 'details') return task.id === taskId.value && !detailPanel.value?.hasPendingAction
   return modal.value === null
 }
@@ -176,6 +182,9 @@ onBeforeUnmount(() => {
         <button :class="{ chosen: page === 'templates' }" @click="navigate('templates')">
           <FileText/> 消息模板
         </button>
+        <button :class="{ chosen: page === 'insights' }" @click="navigate('insights')">
+          <ChartColumn/> 投递分析
+        </button>
         <h3>投递通道</h3>
         <button v-for="c in channelIds" :key="c" :class="{ chosen: page === 'tasks' && channel === c }" @click="navigate('tasks', c)">
           <component :is="channels[c].icon"/> {{ channels[c].name }} <small>{{ c }}</small>
@@ -206,7 +215,7 @@ onBeforeUnmount(() => {
         <div class="heading">
           <div>
             <h1>{{ title }}</h1>
-            <p>{{ page === 'tasks' ? '管理任务审批、模拟发送与投递回执。' : '选择预设内容，快速创建群发任务。' }}</p>
+            <p>{{ pages[page].description }}</p>
           </div>
           <button class="btn primary" :disabled="!templates.length" @click="newTask()"><Plus/>新建任务</button>
         </div>
@@ -221,7 +230,11 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <section :class="{ board: page === 'tasks' }">
+        <template v-if="page === 'insights'">
+          <DeliveryInsights v-if="ready" :tasks="tasks" @open="openTask"/>
+          <div v-else-if="loading" class="empty"><RefreshCw class="spin"/><strong>正在加载</strong></div>
+        </template>
+        <section v-else :class="{ board: page === 'tasks' }">
           <header class="board-head">
             <h2 v-if="page === 'tasks'">任务列表</h2>
             <div class="filters">
