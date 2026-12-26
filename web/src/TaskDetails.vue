@@ -5,6 +5,7 @@ import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
 import { canRequestAgain, generation, isSuccessor } from './attempts'
+import { contentDate, delayLimit, expiresAt, policySummary, scheduleWindow } from './deliveryPolicy'
 import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
 import RevisionComparison from './RevisionComparison.vue'
@@ -25,33 +26,48 @@ type Operation = Action | 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
 const actor = defineModel<Actor>('actor', { required: true })
 const access = computed(() => taskAccess(props.task, actor.value))
 const missingDeadline = computed(() => needsDeadline(props.task))
-const today = ref('')
-let midnightTimer: number
-function updateUtcDay() {
-  const now = new Date()
-  today.value = now.toISOString().slice(0, 10)
-  const midnight = new Date(now).setUTCHours(24, 0, 0, 0)
-  midnightTimer = window.setTimeout(updateUtcDay, midnight - now.getTime())
+const expires = computed(() => expiresAt(props.task))
+const delayEnds = computed(() => delayLimit(props.task))
+const now = ref(Date.now())
+let boundaryTimer: number | undefined
+// Recheck on interaction as well as at the boundary, in case the tab slept through a timer.
+function syncClock() {
+  window.clearTimeout(boundaryTimer)
+  now.value = Date.now()
+  const next = Math.min(...[expires.value, delayEnds.value + 1].filter(t => t > now.value))
+  if (Number.isFinite(next)) boundaryTimer = window.setTimeout(syncClock, Math.min(next - now.value, 86_400_000))
 }
-updateUtcDay()
-onBeforeUnmount(() => window.clearTimeout(midnightTimer))
-const pastDate = computed(() => {
-  const { deadline, eventDate } = props.task.variables ?? {}
-  const date = deadline || eventDate
-  return !!date && date < today.value
+watch(() => props.task, syncClock, { immediate: true })
+document.addEventListener('visibilitychange', syncClock)
+onBeforeUnmount(() => {
+  window.clearTimeout(boundaryTimer)
+  document.removeEventListener('visibilitychange', syncClock)
 })
-const blockedSubmission = computed(() => props.task.status === 'DRAFT' && (missingDeadline.value || pastDate.value))
+const pastDate = computed(() => now.value >= expires.value)
+const tooLate = computed(() => props.task.status === 'SCHEDULED' && now.value > delayEnds.value)
+const policyNotice = computed(() => {
+  const status = props.task.status
+  if (status === 'EXPIRED') return '任务已过期，未投递。无法恢复或继续发送。'
+  if (pastDate.value && ['PENDING', 'REVIEW', 'APPROVED', 'SCHEDULED', 'ON_HOLD'].includes(status)) {
+    return '正文有效期已过，已停止后续投递操作。请核对系统处理结果。'
+  }
+  if (status === 'ON_HOLD') return '投递超时，待人工确认。原排期已清除，恢复待发送后也不会自动投递。'
+  if (tooLate.value) return '已超过最大延迟，无法撤销定时。请核对系统处理结果。'
+  return ''
+})
 const previousAttempt = computed(() => props.attempts.find(t => isSuccessor(t, props.task)))
 const nextAttempt = computed(() => props.attempts.find(t => isSuccessor(props.task, t)))
 const reapplyCandidate = computed(() => canRequestAgain(props.task, props.attempts.at(-1)))
 const canReapply = computed(() => reapplyCandidate.value && !(props.task.sourceTaskId && pastDate.value))
 function allowed(action: Operation) {
-  if (action === 'SUBMIT' && blockedSubmission.value) return false
+  if (pastDate.value && ['SUBMIT', 'APPROVE', 'CONFIRM', 'RELEASE', 'DISPATCH', 'SCHEDULE', 'UNSCHEDULE'].includes(action)) return false
+  if (action === 'UNSCHEDULE' && tooLate.value) return false
+  if (action === 'SUBMIT' && missingDeadline.value) return false
   if (action === 'REAPPLY' && !canReapply.value) return false
   return action === 'CANCEL' ? access.value.canCancel : access.value.canAct
 }
 const nextStep: Partial<Record<Stage, Action>> = {
-  DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH', SCHEDULED: 'UNSCHEDULE',
+  DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH', SCHEDULED: 'UNSCHEDULE', ON_HOLD: 'RELEASE',
 }
 const primary = computed(() => nextStep[props.task.status])
 const currentTemplate = computed(() => props.templates.find(t => t.id === props.task.templateId))
@@ -59,7 +75,7 @@ const canReject = computed(() => props.task.status === 'PENDING' || props.task.s
 const filter = ref<ReceiptStatus | 'ALL'>('ALL')
 const receiptFilters = computed(() => {
   const { NOT_SENT, WAITING, ...results } = receiptLabels
-  return props.task.status === 'REJECTED' || props.task.status === 'CANCELLED'
+  return ['REJECTED', 'CANCELLED', 'EXPIRED'].includes(props.task.status)
     ? { NOT_SENT, ...results } : { WAITING, ...results }
 })
 const receipts = computed(() => props.task.receipts.filter(r => filter.value === 'ALL' || r.status === filter.value))
@@ -88,6 +104,9 @@ const scheduleIso = computed(() => {
   const normalized = value.length === 16 ? value + ':00' : value
   return localTime(iso, true).replace(' ', 'T') === normalized ? iso : ''
 })
+const scheduleExpired = computed(() => !!scheduleIso.value && Date.parse(scheduleIso.value) >= expires.value)
+const lastSchedule = computed(() => Number.isFinite(expires.value)
+  ? localTime(new Date(expires.value - 1).toISOString(), true).replace(' ', 'T') : undefined)
 const note = ref('')
 const noteCount = computed(() => Array.from(note.value.trim()).length)
 const error = ref('')
@@ -116,6 +135,10 @@ watch(() => props.task, (task, previous) => {
     tab.value = 'receipts'
   } else {
     filter.value = 'ALL'
+    if (previous.status !== task.status && (task.status === 'ON_HOLD' || task.status === 'EXPIRED')) {
+      success.value = ''
+      error.value = ''
+    }
   }
   stale.value = false
 })
@@ -125,12 +148,13 @@ function preventHeldKey(event: KeyboardEvent) {
   }
 }
 function promptFor(action: Operation) {
+  syncClock()
   if (!allowed(action) || confirm.value || busy.value || props.loading || stale.value || props.unverified) return
   opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
   success.value = ''
   error.value = ''
   if (action === 'SCHEDULE') {
-    const suggested = new Date(Date.now() + 5 * 60_000)
+    const suggested = new Date(Math.min(now.value + 5 * 60_000, expires.value - 1))
     scheduleInput.value = localTime(suggested.toISOString(), true).replace(' ', 'T')
   }
   confirm.value = action
@@ -165,6 +189,7 @@ async function reconcile(automatic: boolean) {
   } finally { busy.value = false }
 }
 async function run(action: Operation) {
+  syncClock()
   if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
   error.value = ''
   success.value = ''
@@ -174,6 +199,7 @@ async function run(action: Operation) {
     error.value = '请选择有效的未来时间。'
     return
   }
+  if (action === 'SCHEDULE' && scheduleExpired.value) return
   busy.value = true
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
@@ -200,7 +226,9 @@ async function run(action: Operation) {
           actor: actor.value, body: { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) },
         })
     if (!validSnapshot(task) || task.version <= version) throw new ApiError('任务响应异常', 0)
-    success.value = eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
+    success.value = action === 'RELEASE' && task.status === 'APPROVED'
+      ? '已恢复待发送，尚未投递。请另行选择模拟发送或定时发送。'
+      : eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
     tab.value = task.status === 'COMPLETED' ? 'receipts' : 'events'
     emit('changed', task)
     nextTick(() => resultMessage.value?.focus())
@@ -272,8 +300,12 @@ async function run(action: Operation) {
       </section>
       <div v-if="!unverified && task.status === 'SCHEDULED' && task.scheduledAt" class="schedule-info">
         <Clock :size="17"/>
-        <div>计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time></div>
+        <div>
+          计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time>
+          <span class="schedule-window">{{ scheduleWindow(task, task.scheduledAt) }}</span>
+        </div>
       </div>
+      <p v-if="!unverified && policyNotice" class="policy-notice" role="status">{{ policyNotice }}</p>
       <div v-if="task.sourceTaskId" class="task-source">
         <span :title="sourceTask?.title">来源任务 · {{ sourceTask?.title || task.sourceTaskId }}</span>
         <button v-if="sourceTask" class="text-btn" :disabled="busy || loading" @click="emit('open', sourceTask.id)">
@@ -299,6 +331,10 @@ async function run(action: Operation) {
           <span class="template-version">V{{ task.templateVersion ?? 1 }}</span>
         </div>
         <p>{{ task.content }}</p>
+        <div class="delivery-policy">
+          <span>定时投递 · {{ policySummary(task) }}</span>
+          <span v-if="contentDate(task)" class="valid-until">正文有效至 {{ contentDate(task) }} 23:59:59 UTC</span>
+        </div>
       </div>
       <p v-if="pastDate && task.status === 'DRAFT'" class="actor-hint">
         {{ task.sourceTaskId ? '模板日期已过，重试草稿不能改写原文或提交初审。' : '模板日期已过，请先编辑草稿更新日期。' }}
@@ -317,6 +353,7 @@ async function run(action: Operation) {
           <time :datetime="event.at">{{ localTime(event.at, true) }}</time>
           <p v-if="event.action === 'SCHEDULE' && event.note">计划于 {{ localTime(event.note, true) }}（本机时间）模拟发送。</p>
           <p v-else-if="event.actor === 'SYSTEM' && event.action === 'DISPATCH'">系统按排期自动完成模拟投递。</p>
+          <p v-else-if="event.action === 'RELEASE'">已清除原排期，需单独选择模拟发送或定时发送。</p>
           <p v-else-if="event.note">{{ event.note }}</p>
         </li>
       </ol>
@@ -350,20 +387,30 @@ async function run(action: Operation) {
       <div v-if="confirm" ref="confirmation" class="action-confirmation" role="group" aria-labelledby="confirm-text"
         @keydown="preventHeldKey">
         <div id="confirm-text" class="confirm">
-          <template v-if="confirm === 'REJECT'">
+          <p v-if="policyNotice && !allowed(confirm)" class="invalid" role="alert">{{ policyNotice }}请先返回。</p>
+          <template v-else-if="confirm === 'REJECT'">
             <label for="reason">驳回意见 <small>{{ noteCount }} / 200</small></label>
             <textarea v-model="note" :disabled="busy" id="reason" placeholder="请说明驳回原因" rows="3"></textarea>
           </template>
           <p v-else-if="confirm === 'SUBMIT'">确认提交初审？提交后将锁定本次消息和 {{ task.receipts.length }} 位收件人的名单。</p>
           <p v-else-if="confirm === 'APPROVE'">确认初审通过？任务将进入待复核，仍需单独复核。</p>
           <p v-else-if="confirm === 'CONFIRM'">确认复核通过？任务将进入待发送，可投递 {{ waiting }} 位，已拦截 {{ blocked }} 位。此操作不会立即投递。</p>
+          <p v-else-if="confirm === 'RELEASE'">确认恢复待发送？不会自动投递，也不会恢复原排期。请另行选择模拟发送或定时发送。</p>
           <p v-else-if="confirm === 'DISPATCH'">确认向 {{ waiting }} 位虚拟收件人模拟投递？已拦截 {{ blocked }} 位，不会发送真实消息。</p>
           <template v-else-if="confirm === 'SCHEDULE'">
             <label for="schedule-at">发送时间（本机时间）</label>
-            <input id="schedule-at" v-model="scheduleInput" type="datetime-local" step="1" :disabled="busy" @input="error = ''"/>
-            <p class="hint" aria-live="polite">
+            <input id="schedule-at" v-model="scheduleInput" type="datetime-local" step="1" :disabled="busy"
+              :max="lastSchedule" :aria-invalid="scheduleExpired" @input="error = ''"/>
+            <p v-if="scheduleExpired" class="invalid schedule-error" role="alert">
+              计划时间超出正文有效期，请选择 {{ lastSchedule?.replace('T', ' ') }}（本机）或更早的时间。
+            </p>
+            <p v-else class="hint" aria-live="polite">
               {{ scheduleIso ? '计划于 ' + localTime(scheduleIso, true) + ' 向 ' + waiting + ' 位虚拟收件人模拟投递。' : '请选择有效的本机日期和时间。' }}
             </p>
+            <div class="schedule-policy">
+              {{ policySummary(task) }}
+              <span class="schedule-window">{{ scheduleWindow(task, scheduleIso) }}</span>
+            </div>
           </template>
           <p v-else-if="confirm === 'UNSCHEDULE'">确认撤销定时？任务将回到「待发送」，可重新排期或手动模拟发送。</p>
           <p v-else-if="confirm === 'RETRY_DRAFT'">仅为 {{ failed }} 位失败收件人创建新草稿，需要重新审核，不会直接投递。</p>
@@ -391,7 +438,8 @@ async function run(action: Operation) {
         <button v-else-if="confirm === 'REAPPLY'" class="btn primary" :disabled="busy || loading || !canReapply" @click="run('REAPPLY')">
           <RefreshCw v-if="busy" class="spin"/>确认重新申请
         </button>
-        <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'" :disabled="busy || loading || !allowed(confirm)" @click="run(confirm)">
+        <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'"
+          :disabled="busy || loading || !allowed(confirm) || (confirm === 'SCHEDULE' && scheduleExpired)" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
         </button>
       </div>
@@ -403,10 +451,10 @@ async function run(action: Operation) {
             <Pencil/>编辑草稿
           </button>
           <button v-if="canReject && access.canAct" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
-          <button v-if="task.status === 'APPROVED' && access.canAct" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
+          <button v-if="task.status === 'APPROVED' && allowed('SCHEDULE')" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
             <Clock/>定时发送
           </button>
-          <button v-if="access.canAct && !blockedSubmission" :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
+          <button v-if="allowed(primary)" :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
             {{ actionLabels[primary] }}
           </button>
           <button v-else class="btn" :disabled="busy || loading" @click="emit('close')">关闭</button>

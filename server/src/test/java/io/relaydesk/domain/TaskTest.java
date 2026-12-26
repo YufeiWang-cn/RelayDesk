@@ -16,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class TaskTest {
     private static final Instant START = Instant.parse("2025-01-01T00:00:00Z");
     private static final Template TEMPLATE = new Template("t1", "模拟通知", Channel.SMS, "演示消息");
+    private static final Template ARRIVAL = new Template("arrival", "到站", Channel.SMS, "包裹已到。");
+    private static final Template WEEKLY = new Template("weekly", "周报", Channel.EMAIL, "新一期周报。");
     private static final List<String> TARGETS = List.of(
             "demo-999", "demo-013", "demo-010", "demo-001", "demo-099", " demo-999 ", "demo-013");
 
@@ -34,6 +36,12 @@ class TaskTest {
 
     private static Task advance(Task task, Action action) {
         return task.apply(action, task.version(), " 测试意见 ", task.updatedAt().plusSeconds(1), actorFor(task, action));
+    }
+
+    private static Task scheduled(Template template) {
+        Task draft = Task.create("scheduled", "排期测试", template, TARGETS, START, AUTHOR);
+        Task approved = advance(advance(advance(draft, SUBMIT), APPROVE), CONFIRM);
+        return approved.schedule(approved.version(), START.plusSeconds(60), START.plusSeconds(4), AUTHOR);
     }
 
     @Test
@@ -69,6 +77,9 @@ class TaskTest {
         checkTransitions(approved, Map.of(DISPATCH, COMPLETED, CANCEL, CANCELLED));
         checkTransitions(approved.schedule(4, START.plusSeconds(60), START.plusSeconds(4), AUTHOR),
                 Map.of(UNSCHEDULE, APPROVED, CANCEL, CANCELLED));
+        Instant late = START.plusSeconds(86400);
+        checkTransitions(scheduled(WEEKLY).dispatchDue(late), Map.of(RELEASE, APPROVED, CANCEL, CANCELLED));
+        checkTransitions(scheduled(ARRIVAL).dispatchDue(late), Map.of());
         checkTransitions(advance(approved, DISPATCH), Map.of());
         checkTransitions(advance(pending, REJECT), Map.of());
         checkTransitions(advance(draft, CANCEL), Map.of());
@@ -77,7 +88,7 @@ class TaskTest {
     private static void checkTransitions(Task before, Map<Action, Status> allowed) {
         for (Action action : Action.values()) {
             String transition = before.status() + " / " + action;
-            if (action == CREATE || action == EDIT || action == SCHEDULE) {
+            if (action == CREATE || action == EDIT || action == SCHEDULE || action == HOLD || action == EXPIRE) {
                 assertThrows(IllegalArgumentException.class, () -> advance(before, action), transition);
             } else if (!allowed.containsKey(action)) {
                 assertThrows(IllegalStateException.class, () -> advance(before, action), transition);
@@ -189,7 +200,7 @@ class TaskTest {
         Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
                 original.content(), original.status(), original.version(), START, START, receipts, events,
                 null, null, null, original.templateVersion(), original.variables(),
-                original.generation(), original.previousAttemptId());
+                original.generation(), original.previousAttemptId(), original.deliveryPolicy());
         receipts.clear();
         events.clear();
         assertEquals(original, restored);
@@ -277,6 +288,90 @@ class TaskTest {
         assertEquals(AUTHOR, completed.events().get(4).actor());
         assertEquals(SYSTEM, completed.events().get(5).actor());
         assertThrows(IllegalStateException.class, () -> completed.dispatchDue(due));
+    }
+
+    @Test
+    void maximumDelayIsInclusiveAndWithdrawalCannotBypassTheLatePolicy() {
+        for (Template template : List.of(ARRIVAL, WEEKLY)) {
+            Task scheduled = scheduled(template);
+            Instant lastAllowed = scheduled.scheduledAt().plusSeconds(template == ARRIVAL ? 300 : 7200);
+            Task onTime = scheduled.dispatchDue(lastAllowed);
+            assertEquals(COMPLETED, onTime.status());
+            assertEquals(DISPATCH, onTime.events().get(5).action());
+            assertEquals(SYSTEM, onTime.events().get(5).actor());
+            Instant late = lastAllowed.plusNanos(1);
+            assertThrows(IllegalStateException.class, () -> scheduled.apply(UNSCHEDULE, 5, "", late, AUTHOR));
+            Task stopped = scheduled.dispatchDue(late);
+            assertEquals(template == ARRIVAL ? EXPIRED : ON_HOLD, stopped.status());
+            assertEquals(template == ARRIVAL ? EXPIRE : HOLD, stopped.events().get(5).action());
+            assertEquals(SYSTEM, stopped.events().get(5).actor());
+            assertEquals(scheduled.version() + 1, stopped.version());
+            assertNull(stopped.scheduledAt());
+            assertEquals(template == ARRIVAL ? List.of(NOT_SENT, BLOCKED, NOT_SENT, NOT_SENT, BLOCKED)
+                            : List.of(WAITING, BLOCKED, WAITING, WAITING, BLOCKED),
+                    stopped.receipts().stream().map(Receipt::status).toList());
+        }
+    }
+
+    @Test
+    void heldTasksRequireExplicitReleaseAndASeparateSendOrNewSchedule() {
+        Task held = scheduled(WEEKLY).dispatchDue(START.plusSeconds(86400));
+        Task released = advance(held, RELEASE);
+        assertEquals(APPROVED, released.status());
+        assertNull(released.scheduledAt());
+        assertEquals(held.receipts(), released.receipts());
+        assertThrows(IllegalStateException.class, () -> released.dispatchDue(released.updatedAt().plusSeconds(120)));
+        assertEquals(COMPLETED, advance(released, DISPATCH).status());
+        Instant next = released.updatedAt().plusSeconds(60);
+        Task rescheduled = released.schedule(released.version(), next, released.updatedAt(), AUTHOR);
+        assertEquals(COMPLETED, rescheduled.dispatchDue(next).status());
+        assertEquals(CANCELLED, held.apply(CANCEL, held.version(), "", released.updatedAt(), ADMIN).status());
+    }
+
+    @Test
+    void utcDateExpiryBeatsBothLateAndOnTimeDeliveryAtEveryActiveStage() {
+        Instant midnight = START.plusSeconds(86400);
+        Instant lastValid = midnight.minusNanos(1);
+        for (Template template : List.of(
+                new Template("survey", "调研", Channel.RCS, "请反馈。", 2, Template.DEADLINE),
+                new Template("event", "活动", Channel.SMS, "报名成功。", 2, Template.EVENT_DATE))) {
+            String key = template.id().equals("survey") ? "deadline" : "eventDate";
+            Task draft = Task.create("dated", "日期边界", template, TARGETS, START, AUTHOR, Map.of(key, "2025-01-01"));
+            Task pending = advance(draft, SUBMIT);
+            Task review = advance(pending, APPROVE);
+            Task approved = advance(review, CONFIRM);
+            Task scheduled = approved.schedule(4, lastValid, START.plusSeconds(4), AUTHOR);
+            assertEquals(COMPLETED, scheduled.dispatchDue(lastValid).status());
+            assertEquals(EXPIRED, scheduled.dispatchDue(midnight).status());
+            assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, midnight, lastValid, AUTHOR));
+            assertThrows(IllegalStateException.class, () -> draft.apply(SUBMIT, 1, "", midnight, AUTHOR));
+            assertThrows(IllegalStateException.class, () -> pending.apply(APPROVE, 2, "", midnight, REVIEWER));
+            assertThrows(IllegalStateException.class, () -> review.apply(CONFIRM, 3, "", midnight, VERIFIER));
+            assertThrows(IllegalStateException.class, () -> approved.apply(DISPATCH, 4, "", midnight, AUTHOR));
+            assertThrows(IllegalStateException.class, () -> approved.schedule(4, midnight.plusSeconds(1), midnight, AUTHOR));
+            assertThrows(IllegalStateException.class, () -> scheduled.apply(UNSCHEDULE, 5, "", midnight, AUTHOR));
+
+            var expirable = new ArrayList<>(List.of(pending, review, approved, scheduled));
+            if (template.id().equals("survey")) {
+                Task overdue = approved.schedule(4, START.plusSeconds(60), START.plusSeconds(4), AUTHOR);
+                Task held = overdue.dispatchDue(lastValid);
+                assertEquals(ON_HOLD, held.status());
+                assertThrows(IllegalStateException.class, () -> held.apply(RELEASE, held.version(), "", midnight, AUTHOR));
+                expirable.add(held);
+                expirable.add(overdue);
+            }
+            for (Task active : expirable) {
+                Task expired = active.processDue(midnight);
+                assertEquals(EXPIRED, expired.status(), active.status().name());
+                assertNull(expired.scheduledAt());
+                assertEquals(active.version() + 1, expired.version());
+                assertEquals(List.of(NOT_SENT, BLOCKED, NOT_SENT, NOT_SENT, BLOCKED),
+                        expired.receipts().stream().map(Receipt::status).toList());
+                Event last = expired.events().get(expired.events().size() - 1);
+                assertEquals(EXPIRE, last.action());
+                assertEquals(SYSTEM, last.actor());
+            }
+        }
     }
 
     @Test

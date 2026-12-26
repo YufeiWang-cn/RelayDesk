@@ -1,8 +1,6 @@
 package io.relaydesk.domain;
 
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +25,8 @@ public record Task(
         int templateVersion,
         Map<String, String> variables,
         int generation,
-        String previousAttemptId
+        String previousAttemptId,
+        DeliveryPolicy deliveryPolicy
 ) {
     public Task {
         // Earlier snapshots already contain the complete V1 body. Never rebuild them from the catalog.
@@ -38,6 +37,7 @@ public record Task(
                 || version < 1 || templateVersion < 1 || createdAt == null || updatedAt == null) {
             throw new IllegalArgumentException("任务信息不完整");
         }
+        if (deliveryPolicy == null) deliveryPolicy = DeliveryPolicy.forTemplate(templateId);
         if (sourceTaskId != null && revisionOf != null) {
             throw new IllegalArgumentException("任务不能同时是重试和修订");
         }
@@ -54,7 +54,7 @@ public record Task(
         title = normalizeTitle(title);
         receipts = snapshot(receipts);
         // Older terminal snapshots left undelivered recipients in WAITING.
-        if (status == Status.REJECTED || status == Status.CANCELLED) {
+        if (status == Status.REJECTED || status == Status.CANCELLED || status == Status.EXPIRED) {
             receipts = receipts.stream().map(Receipt::markNotSent).toList();
         }
         events = snapshot(events);
@@ -95,7 +95,7 @@ public record Task(
         return new Task(id, title, template.id(), template.channel(), message.content(),
                 Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
                 List.of(new Event(Action.CREATE, now, "", actor)), null, null, null,
-                template.version(), message.variables(), 0, null);
+                template.version(), message.variables(), 0, null, DeliveryPolicy.forTemplate(template.id()));
     }
 
     public Task edit(long expectedVersion, String newTitle, Template template,
@@ -132,7 +132,8 @@ public record Task(
         return new Task(id, normalized, template.id(), refresh ? template.channel() : channel,
                 refresh ? message.content() : content, status, version + 1,
                 createdAt, now, nextReceipts, append(edit), null, revisionOf, null,
-                refresh ? template.version() : templateVersion, message.variables(), generation, previousAttemptId);
+                refresh ? template.version() : templateVersion, message.variables(), generation, previousAttemptId,
+                refresh ? DeliveryPolicy.forTemplate(template.id()) : deliveryPolicy);
     }
 
     /** A rejection remains final. Its successor has a separate identity and review history. */
@@ -150,7 +151,7 @@ public record Task(
         String note = attempt == 1 ? "根据驳回意见创建修订草稿" : "第 " + attempt + " 次申请修订，保留上次取消前的修改";
         return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
                 prepared, List.of(new Event(Action.CREATE, now, note, actor)), null, rejectedId, null,
-                templateVersion, variables, attempt, previousId);
+                templateVersion, variables, attempt, previousId, deliveryPolicy);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
@@ -179,7 +180,7 @@ public record Task(
         String note = attempt == 1 ? "仅重试原任务的失败项" : "第 " + attempt + " 次申请重试，仅包含原任务的失败项";
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
                 now, now, failed, List.of(new Event(Action.CREATE, now, note, actor)), id, null, null,
-                templateVersion, variables, attempt, previousId);
+                templateVersion, variables, attempt, previousId, deliveryPolicy);
     }
 
     /** A later attempt never reopens a terminal row or inherits its approvals or schedule. */
@@ -228,19 +229,56 @@ public record Task(
         if (status != Status.APPROVED) {
             throw new IllegalStateException("只有已通过复核的待发送任务可以排期");
         }
+        requireOwner(actor);
+        requireCurrentDate(now, "模板日期已过，无法排期");
         if (due == null || !due.isAfter(now)) {
             throw new IllegalArgumentException("请选择未来的发送时间");
         }
-        requireOwner(actor);
+        if (expiredAt(due)) {
+            throw new IllegalArgumentException("计划时间超出模板日期的 UTC 有效期");
+        }
         Event event = new Event(Action.SCHEDULE, now, due.toString(), actor);
         return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
                 createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due, templateVersion, variables,
-                generation, previousAttemptId);
+                generation, previousAttemptId, deliveryPolicy);
+    }
+
+    /** The worker wakes for either dispatch or expiry, whichever comes first. */
+    public Instant nextCheckAt() {
+        return switch (status) {
+            case PENDING, REVIEW, APPROVED, ON_HOLD -> DeliveryPolicy.dateLimit(variables);
+            case SCHEDULED -> {
+                Instant limit = DeliveryPolicy.dateLimit(variables);
+                yield limit != null && limit.isBefore(scheduledAt) ? limit : scheduledAt;
+            }
+            default -> null;
+        };
     }
 
     public Task dispatchDue(Instant now) {
         if (status != Status.SCHEDULED || now.isBefore(scheduledAt)) {
             throw new IllegalStateException("任务尚未到达计划发送时间");
+        }
+        return processDue(now);
+    }
+
+    public Task processDue(Instant now) {
+        Instant next = nextCheckAt();
+        if (next == null || now.isBefore(next)) {
+            throw new IllegalStateException("任务尚未到达处理时间");
+        }
+        if (expiredAt(now)) {
+            return transition(Action.EXPIRE, Status.EXPIRED, "模板日期已过（UTC），终止投递", now, Actor.SYSTEM);
+        }
+        if (status != Status.SCHEDULED || now.isBefore(scheduledAt)) {
+            throw new IllegalStateException("仅到期排期可自动投递");
+        }
+        if (deliveryPolicy.overdue(scheduledAt, now)) {
+            String reason = "超过允许延迟的 " + deliveryPolicy.maxDelayMinutes() + " 分钟";
+            if (deliveryPolicy.onLate() == DeliveryPolicy.LateAction.EXPIRE) {
+                return transition(Action.EXPIRE, Status.EXPIRED, reason + "，终止投递", now, Actor.SYSTEM);
+            }
+            return transition(Action.HOLD, Status.ON_HOLD, reason + "，请创建人确认", now, Actor.SYSTEM);
         }
         return transition(Action.DISPATCH, Status.COMPLETED, "定时投递", now, Actor.SYSTEM);
     }
@@ -259,22 +297,27 @@ public record Task(
             }
             default -> requireOwner(actor);
         }
-        if (action == Action.SUBMIT) {
-            if (revisionOf != null && templateId.equals("survey") && !variables.containsKey(Template.DEADLINE.key())) {
-                throw new IllegalStateException("请先编辑修订草稿，补充调研截止日期");
-            }
-            requireCurrentDate(now, "模板日期已过，无法提交初审");
+        if (action == Action.SUBMIT && revisionOf != null && templateId.equals("survey")
+                && !variables.containsKey(Template.DEADLINE.key())) {
+            throw new IllegalStateException("请先编辑修订草稿，补充调研截止日期");
+        }
+        if (action != Action.CANCEL && action != Action.REJECT) {
+            requireCurrentDate(now, "模板日期已过，无法继续审核或投递");
+        }
+        if (action == Action.UNSCHEDULE && deliveryPolicy.overdue(scheduledAt, now)) {
+            throw new IllegalStateException("已超过允许延迟，请核对系统处理结果");
         }
         return transition(action, next, note, now, actor);
     }
 
+    private boolean expiredAt(Instant at) {
+        Instant limit = DeliveryPolicy.dateLimit(variables);
+        return limit != null && !at.isBefore(limit);
+    }
+
     private void requireCurrentDate(Instant now, String message) {
         if (now == null) throw new IllegalArgumentException("缺少操作时间");
-        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
-        for (Template.DateVariable field : List.of(Template.DEADLINE, Template.EVENT_DATE)) {
-            String value = variables.get(field.key());
-            if (value != null && LocalDate.parse(value).isBefore(today)) throw new IllegalStateException(message);
-        }
+        if (expiredAt(now)) throw new IllegalStateException(message);
     }
 
     private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor) {
@@ -285,7 +328,7 @@ public record Task(
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
                 createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf, null, templateVersion, variables,
-                generation, previousAttemptId);
+                generation, previousAttemptId, deliveryPolicy);
     }
 
     private List<Event> append(Event event) {

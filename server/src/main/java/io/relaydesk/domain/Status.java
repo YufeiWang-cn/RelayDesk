@@ -1,7 +1,7 @@
 package io.relaydesk.domain;
 
 public enum Status {
-    DRAFT, PENDING, REVIEW, APPROVED, SCHEDULED, REJECTED, COMPLETED, CANCELLED;
+    DRAFT, PENDING, REVIEW, APPROVED, SCHEDULED, ON_HOLD, REJECTED, COMPLETED, CANCELLED, EXPIRED;
 
     Status after(Action action) {
         return switch (action) {
@@ -9,6 +9,8 @@ public enum Status {
             case EDIT -> throw new IllegalArgumentException("编辑草稿需使用独立的编辑接口");
             case SCHEDULE -> throw new IllegalArgumentException("设置时间请使用定时发送接口");
             case UNSCHEDULE -> moveIf(this == SCHEDULED, APPROVED);
+            case HOLD, EXPIRE -> throw new IllegalArgumentException("仅系统可执行逾期处理");
+            case RELEASE -> moveIf(this == ON_HOLD, APPROVED);
             case SUBMIT -> moveIf(this == DRAFT, PENDING);
             case APPROVE -> moveIf(this == PENDING, REVIEW);
             case CONFIRM -> moveIf(this == REVIEW, APPROVED);
@@ -19,7 +21,7 @@ public enum Status {
     }
 
     private boolean isTerminal() {
-        return this == REJECTED || this == COMPLETED || this == CANCELLED;
+        return this == REJECTED || this == COMPLETED || this == CANCELLED || this == EXPIRED;
     }
 
     private static Status moveIf(boolean allowed, Status target) {

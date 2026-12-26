@@ -8,6 +8,7 @@ import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { canCreate, type Actor } from './actors'
 import { applications } from './attempts'
+import { dueForCheck } from './deliveryPolicy'
 import DeliveryInsights from './DeliveryInsights.vue'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
@@ -151,8 +152,7 @@ function canCheck(task: Task) {
 async function checkDueTasks() {
   if (polling) return
   const now = Date.now()
-  const due = tasks.value.filter(task => task.status === 'SCHEDULED' && task.scheduledAt &&
-    Date.parse(task.scheduledAt) <= now && (nextCheck.get(task) ?? 0) <= now && canCheck(task))
+  const due = tasks.value.filter(task => dueForCheck(task, now) && (nextCheck.get(task) ?? 0) <= now && canCheck(task))
   if (!due.length) return
   polling = true
   const generation = reloadId
@@ -175,10 +175,12 @@ async function checkDueTasks() {
 onMounted(() => {
   load()
   pollTimer = window.setInterval(checkDueTasks, 2500)
+  document.addEventListener('visibilitychange', checkDueTasks)
 })
 onBeforeUnmount(() => {
   ++reloadId
   window.clearInterval(pollTimer)
+  document.removeEventListener('visibilitychange', checkDueTasks)
 })
 </script>
 
@@ -342,7 +344,11 @@ onBeforeUnmount(() => {
         <h3>从草稿到回执</h3>
         <p>保存草稿后，可继续编辑。确认提交初审后，分别确认初审与复核结果。两次审核都可以填写意见并驳回。复核通过后还需选择模拟发送或定时发送。</p>
         <h3>定时发送</h3>
-        <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后补发。撤销定时可回到待发送，取消任务则终止流程。</p>
+        <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后同样按任务的延迟策略处理。延迟未超过上限时仍可自动投递，也可在投递前撤销定时。</p>
+        <h3>超时与人工确认</h3>
+        <p>超过最大延迟后不能撤销定时。系统按任务策略将其标记为「已过期」或「待人工确认」，并清除排期。只有创建该任务的身份能恢复待发送，之后还需手动模拟发送或重新排期。创建人和管理员也可取消待人工确认的任务。</p>
+        <h3>正文有效期</h3>
+        <p>调研截止日期和活动日期按 UTC 计算。次日 00:00 起，即使仍在允许延迟的时间内，未完成审核、待发送、已排期或待人工确认的任务也会过期，不再投递。普通草稿可编辑日期后再提交。</p>
         <h3>驳回后修订</h3>
         <p>普通任务被驳回后保留原件和意见，创建修订草稿并修改后重新审核。失败重试任务不支持修订。</p>
         <p>打开「修订对比」可核对标题、通道、模板版本、正文和收件人变化。调研修订稿需补齐截止日期后才能提交初审。</p>

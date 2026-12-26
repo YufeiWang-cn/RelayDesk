@@ -8,6 +8,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -16,7 +17,9 @@ import org.springframework.stereotype.Repository;
 /** A single row is the consistency boundary for a task, its receipts and its history. */
 @Repository
 class TaskStore {
+    static final int BATCH_SIZE = 100;
     record Saved(Task task, boolean created) {}
+    record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -75,14 +78,37 @@ class TaskStore {
     }
 
     List<String> dueIds(Instant now) {
+        return dueIds(now, 0);
+    }
+
+    List<String> dueIds(Instant now, int offset) {
         return jdbc.sql("""
                 SELECT task_id FROM message_task WHERE scheduled_at <= ?
-                ORDER BY scheduled_at, seq LIMIT 100
-                """).param(now.atOffset(ZoneOffset.UTC)).query(String.class).list();
+                ORDER BY scheduled_at, seq LIMIT ? OFFSET ?
+                """).params(now.atOffset(ZoneOffset.UTC), BATCH_SIZE, offset).query(String.class).list();
+    }
+
+    // Older rows indexed only the scheduled send. Repair the derived index without rewriting history.
+    List<IndexedTask> indexedTasks() {
+        return jdbc.sql("SELECT task_id, revision, scheduled_at, snapshot FROM message_task")
+                .query((rs, i) -> new IndexedTask(rs.getString(1), rs.getLong(2),
+                        rs.getObject(3, OffsetDateTime.class), rs.getString(4))).list();
+    }
+
+    void reconcileDueTime(IndexedTask entry) {
+        Task task = read(entry.snapshot());
+        if (!entry.id().equals(task.id()) || entry.revision() != task.version()) {
+            throw new IllegalStateException("任务快照与索引版本不一致");
+        }
+        OffsetDateTime due = dueTime(task);
+        if (Objects.equals(due, entry.due())) return;
+        jdbc.sql("UPDATE message_task SET scheduled_at = ? WHERE task_id = ? AND revision = ?")
+                .params(due, entry.id(), entry.revision()).update();
     }
 
     private static OffsetDateTime dueTime(Task task) {
-        return task.scheduledAt() == null ? null : task.scheduledAt().atOffset(ZoneOffset.UTC);
+        Instant next = task.nextCheckAt();
+        return next == null ? null : next.atOffset(ZoneOffset.UTC);
     }
 
     String write(Object value) {

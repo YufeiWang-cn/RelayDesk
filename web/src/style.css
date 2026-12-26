@@ -269,6 +269,8 @@ tbody tr:hover .task-title strong { color: var(--accent) }
 .badge.REVIEW { color: #7d4ccc; background: #f4edff }
 .badge.APPROVED { color: #296bd3; background: #eaf3ff }
 .badge.SCHEDULED { color: #147881; background: #e2f6f7 }
+.badge.ON_HOLD { color: #a64b12; background: #ffefe0 }
+.badge.EXPIRED { color: #835667; background: #f6edf2 }
 .badge.COMPLETED, .badge.DELIVERED { color: #098465; background: #e1f8f0 }
 .badge.REJECTED, .badge.FAILED { color: #c43d52; background: #fff0f2 }
 .badge.CANCELLED, .badge.BLOCKED, .badge.NOT_SENT { color: #697083; background: #f4f5f8 }

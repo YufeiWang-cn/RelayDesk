@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.Channel;
+import io.relaydesk.domain.DeliveryPolicy;
 import io.relaydesk.domain.Event;
 import io.relaydesk.domain.Receipt;
 import io.relaydesk.domain.Task;
@@ -627,6 +628,77 @@ class TaskApiTest {
         error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("stats", "FAILED")), 400);
         error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", "ALL").param("extra", "true")), 400);
         assertThat(detail(done.id())).isEqualTo(done);
+    }
+
+    @Test
+    void taskSnapshotsExposeTheTemplatePolicyAndOlderSnapshotsRecoverTheSamePolicy() throws Exception {
+        var policies = Map.of(
+                "arrival", new DeliveryPolicy(5, DeliveryPolicy.LateAction.EXPIRE),
+                "event", new DeliveryPolicy(15, DeliveryPolicy.LateAction.EXPIRE),
+                "survey", new DeliveryPolicy(30, DeliveryPolicy.LateAction.HOLD),
+                "exhibition", new DeliveryPolicy(30, DeliveryPolicy.LateAction.HOLD),
+                "weekly", new DeliveryPolicy(120, DeliveryPolicy.LateAction.HOLD),
+                "welcome", new DeliveryPolicy(60, DeliveryPolicy.LateAction.HOLD));
+        for (var entry : policies.entrySet()) {
+            String template = entry.getKey();
+            DeliveryPolicy expected = entry.getValue();
+            var body = json.createObjectNode().put("title", "历史策略").put("templateId", template);
+            body.set("recipients", json.valueToTree(ONE));
+            if (template.equals("event")) body.putObject("variables").put("eventDate", "2099-12-31");
+            if (template.equals("survey")) body.putObject("variables").put("deadline", "2099-12-31");
+            Task task = read(send(post(TASKS).header("Idempotency-Key", "policy-" + template), body)
+                    .andExpect(jsonPath("$.deliveryPolicy.maxDelayMinutes").value(expected.maxDelayMinutes()))
+                    .andExpect(jsonPath("$.deliveryPolicy.onLate").value(expected.onLate().name())), 201, Task.class);
+            ObjectNode old = json.valueToTree(task);
+            old.remove("deliveryPolicy");
+            assertThat(json.treeToValue(old, Task.class).deliveryPolicy()).isEqualTo(expected);
+            assertThat(detail(task.id())).isEqualTo(task);
+        }
+    }
+
+    @Test
+    void releaseIsReservedForTheOwnerAndDoesNotTriggerImmediateDelivery(@Autowired TaskStore store) throws Exception {
+        Instant start = Instant.parse("2025-01-01T10:00:00Z");
+        Task draft = Task.create("held-weekly", "周报", TemplateCatalog.require("weekly"),
+                List.of("demo-007", "demo-013"), start, AUTHOR);
+        Task pending = draft.apply(Action.SUBMIT, 1, "", start, AUTHOR);
+        Task review = pending.apply(Action.APPROVE, 2, "", start, REVIEWER);
+        Task approved = review.apply(Action.CONFIRM, 3, "", start, VERIFIER);
+        Task scheduled = approved.schedule(4, start.plusSeconds(60), start, AUTHOR);
+        Task held = scheduled.dispatchDue(start.plusSeconds(7300));
+        assertThat(held.status()).isEqualTo(ON_HOLD);
+        store.insert(held.id(), "{}", held);
+        for (Actor actor : List.of(ADMIN, REVIEWER, VERIFIER)) {
+            error(act(actor, held, "RELEASE", ""), 403);
+        }
+        error(act(held, "DISPATCH", ""), 409);
+        error(act(held, "EXPIRE", ""), 400);
+        error(act(held, "HOLD", ""), 400);
+        assertThat(detail(held.id())).isEqualTo(held);
+        Task restored = read(act(held, "RELEASE", ""), 200, Task.class);
+        assertThat(restored.status()).isEqualTo(APPROVED);
+        assertThat(restored.scheduledAt()).isNull();
+        assertThat(restored.receipts()).isEqualTo(draft.receipts());
+        assertThat(restored.events()).extracting(Event::action).endsWith(Action.HOLD, Action.RELEASE);
+        assertThat(restored.events()).extracting(Event::actor).endsWith(SYSTEM, AUTHOR);
+        error(act(held, "RELEASE", ""), 409);
+        error(act(restored, "RELEASE", ""), 409);
+        Task sent = read(act(restored, "DISPATCH", ""), 200, Task.class);
+        assertThat(sent.status()).isEqualTo(COMPLETED);
+        assertThat(sent.receipts()).containsExactly(new Receipt("demo-007", DELIVERED), new Receipt("demo-013", BLOCKED));
+    }
+
+    @Test
+    void dateBoundSchedulesCompareInstantsAgainstMidnightUtc() throws Exception {
+        Task draft = read(send(post(TASKS).header("Idempotency-Key", "schedule-expiry"), Map.of(
+                "title", "调研", "templateId", "survey", "recipients", ONE,
+                "variables", Map.of("deadline", "2099-12-31"))), 201, Task.class);
+        Task approved = approve(draft);
+        error(schedule(approved, "2100-01-01T08:00:00+08:00"), 400);
+        assertThat(detail(approved.id())).isEqualTo(approved);
+        Task scheduled = read(schedule(approved, "2100-01-01T07:59:59+08:00"), 200, Task.class);
+        assertThat(scheduled.scheduledAt()).isEqualTo(Instant.parse("2099-12-31T23:59:59Z"));
+        assertThat(scheduled.status()).isEqualTo(SCHEDULED);
     }
 
     @Test

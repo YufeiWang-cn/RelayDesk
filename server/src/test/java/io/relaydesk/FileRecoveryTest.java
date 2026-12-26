@@ -1,6 +1,7 @@
 package io.relaydesk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Event;
 import io.relaydesk.domain.RecipientGroup;
@@ -10,6 +11,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +27,7 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 
 import static io.relaydesk.domain.Actor.*;
-import static io.relaydesk.domain.Status.DRAFT;
+import static io.relaydesk.domain.Status.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class FileRecoveryTest {
@@ -98,6 +100,124 @@ class FileRecoveryTest {
             assertThat(store.dueIds(restoredAt)).isEmpty();
             assertThat(store.get("cancelled").status()).isEqualTo(io.relaydesk.domain.Status.CANCELLED);
             assertThat(store.get("withdrawn").status()).isEqualTo(io.relaydesk.domain.Status.APPROVED);
+        }
+    }
+
+    @Test
+    void restartAppliesDelayLimitsAndRestoresOldDeadlinesWithoutRewritingHistory(@TempDir Path temp)
+            throws Exception {
+        String url = databaseUrl(temp);
+        Instant start = Instant.parse("2028-01-03T22:00:00Z");
+        Instant due = start.plusSeconds(60);
+        Instant midnight = Instant.parse("2028-01-04T00:00:00Z");
+        var template = TemplateCatalog.require("survey");
+        var dates = Map.of("deadline", "2028-01-03");
+        List<String> people = List.of("demo-007", "demo-013");
+        Task approved = approve(Task.create("legacy", "历史调研", template, people, start, AUTHOR, dates), start);
+        try (Connection db = DriverManager.getConnection(url)) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            TaskStore store = store(db);
+            Task survey = approve(Task.create("survey", "调研", template, people, start, AUTHOR, dates), start);
+            Task arrival = approve(Task.create("arrival", "到站", TemplateCatalog.require("arrival"),
+                    people, start, AUTHOR), start);
+            store.insert("survey", "{}", survey.schedule(4, due, start, AUTHOR));
+            store.insert("arrival", "{}", arrival.schedule(4, due, start, AUTHOR));
+            store.insert("legacy", "{}", approved);
+            // Before date expiry was automated, approved tasks had no entry in the due-time index.
+            ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+            ObjectNode old = mapper.valueToTree(approved);
+            old.remove("deliveryPolicy");
+            try (var write = db.prepareStatement(
+                    "UPDATE message_task SET scheduled_at = NULL, snapshot = ? WHERE task_id = 'legacy'")) {
+                write.setString(1, mapper.writeValueAsString(old));
+                write.executeUpdate();
+            }
+            crash(db);
+        }
+
+        try (Connection db = DriverManager.getConnection(url)) {
+            TaskStore store = store(db);
+            Instant restoredAt = due.plusSeconds(1801);
+            var worker = new ScheduledDelivery(store, Clock.fixed(restoredAt, ZoneOffset.UTC));
+            worker.run(null);
+            worker.tick();
+            worker.tick();
+            assertThat(store.get("legacy")).isEqualTo(approved);
+            assertThat(store.get("survey").status()).isEqualTo(ON_HOLD);
+            assertThat(store.get("arrival").status()).isEqualTo(EXPIRED);
+            assertThat(store.dueIds(midnight.minusNanos(1))).isEmpty();
+            assertThat(store.dueIds(midnight)).containsExactly("survey", "legacy");
+            crash(db);
+        }
+
+        try (Connection db = DriverManager.getConnection(url)) {
+            TaskStore store = store(db);
+            var worker = new ScheduledDelivery(store, Clock.fixed(midnight, ZoneOffset.UTC));
+            worker.run(null);
+            worker.tick();
+            worker.tick();
+            assertThat(store.get("survey").events()).extracting(Event::action)
+                    .endsWith(Action.SCHEDULE, Action.HOLD, Action.EXPIRE);
+            assertThat(store.get("legacy").version()).isEqualTo(approved.version() + 1);
+            for (Task task : store.list()) {
+                assertThat(task.status()).isEqualTo(EXPIRED);
+                assertThat(task.events()).extracting(Event::action).doesNotContain(Action.DISPATCH)
+                        .containsOnlyOnce(Action.EXPIRE);
+            }
+            assertThat(store.dueIds(midnight)).isEmpty();
+        }
+    }
+
+    @Test
+    void aFullPageOfStaleVersionsCannotStarveLaterDueTasks(@TempDir Path temp) throws Exception {
+        Instant now = Instant.parse("2028-01-03T08:30:45Z");
+        try (Connection db = DriverManager.getConnection(databaseUrl(temp))) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            TaskStore store = store(db);
+            for (int i = 0; i <= TaskStore.BATCH_SIZE; i++) {
+                String id = "timer-" + i;
+                Task draft = Task.create(id, "批次测试", TemplateCatalog.require("arrival"),
+                        List.of("demo-007"), now.minusSeconds(30), AUTHOR);
+                Task task = approve(draft, now.minusSeconds(20)).schedule(4, now, now.minusSeconds(5), AUTHOR);
+                store.insert(id, "{}", task);
+            }
+            // Simulate a full batch whose conditional writes cannot succeed.
+            try (var update = db.prepareStatement("UPDATE message_task SET revision = revision + 1 WHERE seq <= ?")) {
+                update.setInt(1, TaskStore.BATCH_SIZE);
+                assertThat(update.executeUpdate()).isEqualTo(TaskStore.BATCH_SIZE);
+            }
+            var worker = new ScheduledDelivery(store, Clock.fixed(now, ZoneOffset.UTC));
+            worker.tick();
+            String last = "timer-" + TaskStore.BATCH_SIZE;
+            assertThat(store.get(last).status()).isEqualTo(SCHEDULED);
+            worker.tick();
+            assertThat(store.get(last).status()).isEqualTo(COMPLETED);
+            assertThat(store.get("timer-0").status()).isEqualTo(SCHEDULED);
+        }
+    }
+
+    @Test
+    void oneBatchCanCrossMidnightWithoutUsingTheEarlierTimeForLaterTasks(@TempDir Path temp) throws Exception {
+        Instant midnight = Instant.parse("2028-01-04T00:00:00Z");
+        Instant start = midnight.minusSeconds(30);
+        try (Connection db = DriverManager.getConnection(databaseUrl(temp))) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            TaskStore store = store(db);
+            for (String id : List.of("early", "late")) {
+                Task task = Task.create(id, "报名", TemplateCatalog.require("event"), List.of("demo-001"),
+                        start, AUTHOR, Map.of("eventDate", "2028-01-03"));
+                store.insert(id, "{}", approve(task, start).schedule(4, midnight.minusSeconds(2), start, AUTHOR));
+            }
+            Clock clock = new Clock() {
+                int reads;
+                public ZoneId getZone() { return ZoneOffset.UTC; }
+                public Clock withZone(ZoneId zone) { return Clock.fixed(instant(), zone); }
+                public Instant instant() { return ++reads <= 2 ? midnight.minusSeconds(1) : midnight; }
+            };
+            new ScheduledDelivery(store, clock).tick();
+            assertThat(store.get("early").status()).isEqualTo(COMPLETED);
+            assertThat(store.get("late").status()).isEqualTo(EXPIRED);
+            assertThat(store.get("late").updatedAt()).isEqualTo(midnight);
         }
     }
 

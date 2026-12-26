@@ -165,6 +165,9 @@ async function submit(recover = false) {
             <span class="template-version">V{{ preview.version }}</span>
           </div>
           <p>{{ preview.content }}</p>
+          <div v-if="variable && dateValue && !dateProblem" class="delivery-policy">
+            <span class="valid-until">正文有效至 {{ dateValue }} 23:59:59 UTC</span>
+          </div>
         </div>
         <label for="recipients">虚拟收件人
           <button type="button" class="text-btn" :disabled="!!recipients.trim()" @click="recipients = 'demo-001, demo-002, demo-010, demo-013, demo-025'">填入示例</button>
