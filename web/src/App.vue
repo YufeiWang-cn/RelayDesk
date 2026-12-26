@@ -1,0 +1,246 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  ArrowRight, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ClipboardCheck,
+  FileText, Inbox, Layers, ListChecks, Menu, Plus, RefreshCw, Search, Send, ShieldCheck, X,
+} from '@lucide/vue'
+import ChannelIcon from './ChannelIcon.vue'
+import Panel from './Panel.vue'
+import NewTask from './NewTask.vue'
+import TaskDetails from './TaskDetails.vue'
+import { channelIds, channels, localTime, request, stages, type Channel, type Stage, type Task, type Template } from './relay'
+
+type Page = 'tasks' | 'templates'
+type Filter = Stage | 'ALL' | 'AUDIT'
+const tasks = ref<Task[]>([])
+const templates = ref<Template[]>([])
+const page = ref<Page>('tasks')
+const showMenu = ref(false)
+const modal = ref<'new' | 'details' | 'help' | null>(null)
+const taskId = ref('')
+const templateId = ref('')
+const detail = computed(() => tasks.value.find(t => t.id === taskId.value))
+const channel = ref<Channel | 'ALL'>('ALL')
+const stage = ref<Filter>('ALL')
+const query = ref('')
+const currentPage = ref(1)
+const pageSize = 8
+const loading = ref(false)
+const ready = ref(false)
+const error = ref('')
+const title = computed(() => page.value === 'tasks' ? '群发任务' : '消息模板')
+const counts = computed(() => {
+  const list = tasks.value
+  return [
+    { label: '全部任务', id: 'ALL', count: list.length, icon: Layers },
+    { label: '待审核', id: 'AUDIT', count: list.filter(t => t.status === 'PENDING' || t.status === 'REVIEW').length, icon: ClipboardCheck },
+    { label: '待发送', id: 'APPROVED', count: list.filter(t => t.status === 'APPROVED').length, icon: Send },
+    { label: '已完成', id: 'COMPLETED', count: list.filter(t => t.status === 'COMPLETED').length, icon: CircleCheck },
+  ] as const
+})
+const keyword = computed(() => query.value.trim().toLowerCase())
+const filtered = computed(() => tasks.value.filter(t =>
+  (channel.value === 'ALL' || t.channel === channel.value) &&
+  (stage.value === 'ALL' || stage.value === t.status ||
+    (stage.value === 'AUDIT' && (t.status === 'PENDING' || t.status === 'REVIEW'))) &&
+  (!keyword.value || (t.title + ' ' + t.id).toLowerCase().includes(keyword.value))))
+const numPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+const rows = computed(() => filtered.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const filteredTemplates = computed(() => templates.value.filter(t =>
+  (channel.value === 'ALL' || channel.value === t.channel) &&
+  (t.name + ' ' + t.content).toLowerCase().includes(keyword.value)))
+const hasFilters = computed(() => !!query.value || stage.value !== 'ALL' || channel.value !== 'ALL')
+watch([query, channel, stage], () => { currentPage.value = 1 })
+watch(numPages, n => { currentPage.value = Math.min(currentPage.value, n) })
+watch(title, name => { document.title = name + ' · RelayDesk' })
+
+let reloadId = 0
+async function load() {
+  const id = ++reloadId
+  loading.value = true
+  error.value = ''
+  try {
+    const [ts, tm] = await Promise.all([request<Task[]>('tasks'), request<Template[]>('templates')])
+    if (id !== reloadId) return
+    tasks.value = ts
+    templates.value = tm
+    ready.value = true
+    if (modal.value === 'details' && !detail.value) {
+      modal.value = null
+      error.value = '找不到该任务，列表已更新。'
+    }
+  } catch (e) {
+    if (id === reloadId) error.value = (e as Error).message
+  } finally {
+    if (id === reloadId) loading.value = false
+  }
+}
+function navigate(next: Page, ch: Channel | 'ALL' = 'ALL', status: Filter = 'ALL') {
+  showMenu.value = false
+  page.value = next
+  stage.value = status
+  channel.value = ch
+  query.value = ''
+  currentPage.value = 1
+}
+function openTask(id: string) {
+  taskId.value = id
+  modal.value = 'details'
+}
+function newTask(id = '') {
+  templateId.value = id
+  modal.value = 'new'
+}
+function save(task: Task, created = false) {
+  ++reloadId
+  loading.value = false
+  const idx = tasks.value.findIndex(t => t.id === task.id)
+  if (idx !== -1) tasks.value[idx] = task
+  else tasks.value.unshift(task)
+  if (created) {
+    navigate('tasks')
+    openTask(task.id)
+  }
+}
+onMounted(load)
+</script>
+
+<template>
+  <div class="shell" @keydown.esc="showMenu = false">
+    <button v-if="showMenu" class="menu-scrim" aria-label="关闭导航" @click="showMenu = false"></button>
+    <aside :class="{ open: showMenu }">
+      <div class="brand"><img src="/relay.svg" width="36" height="36" alt=""/>RelayDesk
+        <button class="icon-btn mobile" aria-label="关闭导航" @click="showMenu = false"><X/></button>
+      </div>
+      <nav aria-label="工作区">
+        <h3>工作区</h3>
+        <button :class="{ chosen: page === 'tasks' && channel === 'ALL' }" @click="navigate('tasks')">
+          <ListChecks/> 群发任务
+        </button>
+        <button :class="{ chosen: page === 'templates' }" @click="navigate('templates')">
+          <FileText/> 消息模板
+        </button>
+        <h3>投递通道</h3>
+        <button v-for="c in channelIds" :key="c" :class="{ chosen: page === 'tasks' && channel === c }" @click="navigate('tasks', c)">
+          <component :is="channels[c].icon"/> {{ channels[c].name }} <small>{{ c }}</small>
+        </button>
+      </nav>
+      <div class="aside-base">
+        <button class="guide" @click="modal = 'help'; showMenu = false">
+          <ShieldCheck :size="22"/>
+          <strong>安全模拟环境</strong>
+          <span>仅使用虚拟收件人，所有消息均在本地模拟投递。</span>
+          <b>查看规则 <ArrowRight :size="14"/></b>
+        </button>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <button class="icon-btn mobile" aria-label="显示导航" @click="showMenu = true"><Menu/></button>
+        <strong>多渠道消息投递沙箱</strong>
+        <div class="tools">
+          <span class="mode"><i></i>本地模拟</span>
+          <button class="icon-btn" title="刷新数据" aria-label="刷新数据" :disabled="loading" @click="load">
+            <RefreshCw :class="{ spin: loading }"/>
+          </button>
+          <button class="icon-btn" title="模拟规则" aria-label="模拟规则" @click="modal = 'help'"><CircleHelp/></button>
+        </div>
+      </header>
+      <div class="workspace">
+        <div class="heading">
+          <div>
+            <h1>{{ title }}</h1>
+            <p>{{ page === 'tasks' ? '管理任务审批、模拟发送与投递回执。' : '选择预设内容，快速创建群发任务。' }}</p>
+          </div>
+          <button class="btn primary" :disabled="!templates.length" @click="newTask()"><Plus/>新建任务</button>
+        </div>
+        <div v-if="error" class="notice error" role="alert">
+          <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load">重试</button>
+        </div>
+        <div v-if="page === 'tasks'" class="metrics">
+          <button v-for="m in counts" :key="m.id" :class="['metric', m.id, { active: stage === m.id && channel === 'ALL' && !query }]"
+            :aria-pressed="stage === m.id && channel === 'ALL' && !query" @click="navigate('tasks','ALL',m.id)">
+            <span>{{ m.label }}</span><strong>{{ ready ? m.count : '–' }}</strong>
+            <i><component :is="m.icon" /></i>
+          </button>
+        </div>
+
+        <section :class="{ board: page === 'tasks' }">
+          <header class="board-head">
+            <h2 v-if="page === 'tasks'">任务列表</h2>
+            <div class="filters">
+              <label class="search">
+                <Search :size="17"/>
+                <input type="search" v-model="query" :placeholder="page === 'tasks' ? '搜索任务名称或编号' : '搜索模板名称或内容'" aria-label="搜索"/>
+              </label>
+              <select v-model="channel" aria-label="投递通道">
+                <option value="ALL">全部通道</option>
+                <option v-for="c in channelIds" :key="c" :value="c">{{ channels[c].name }}</option>
+              </select>
+              <select v-if="page === 'tasks'" v-model="stage" aria-label="任务状态">
+                <option value="ALL">全部状态</option>
+                <option value="AUDIT">待审核</option>
+                <option v-for="(label, name) in stages" :key="name" :value="name">{{ label }}</option>
+              </select>
+            </div>
+          </header>
+          <div class="empty" v-if="!ready || !(page === 'tasks' ? filtered : filteredTemplates).length">
+            <RefreshCw class="spin" v-if="loading"/><Inbox v-else/>
+            <strong>{{ loading ? '正在加载' : !ready ? '数据暂不可用' : hasFilters ? '没有符合条件的结果' : page === 'tasks' ? '暂无群发任务' : '暂无可用模板' }}</strong>
+            <button v-if="ready && hasFilters" class="text-btn" @click="navigate(page)">清空筛选</button>
+            <button v-else-if="ready && page === 'tasks' && templates.length" class="text-btn" @click="newTask()">创建第一条任务</button>
+          </div>
+          <template v-else-if="page === 'tasks'">
+            <table>
+              <thead>
+                <tr><th>任务名称</th><th>投递通道</th><th>收件人</th><th>任务状态</th><th>创建时间</th><th>操作</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="task in rows" :key="task.id" @click="openTask(task.id)">
+                  <td class="task-title">
+                    <strong :title="task.title">{{ task.title }}</strong>
+                    <small :title="task.id">{{ task.id }}</small>
+                  </td>
+                  <td class="task-channel"><ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }}</td>
+                  <td class="task-count">{{ task.receipts.length }} <span>人</span></td>
+                  <td class="task-stage"><span :class="['badge',task.status]">{{ stages[task.status] }}</span></td>
+                  <td class="task-time">{{ localTime(task.createdAt) }}</td>
+                  <td class="task-open"><button class="text-btn" :aria-label="'查看 ' + task.title" @click.stop="openTask(task.id)">详情 <ChevronRight :size="15"/></button></td>
+                </tr>
+              </tbody>
+            </table>
+            <footer class="paging">
+              <span>共 {{ filtered.length }} 条</span>
+              <button class="icon-btn" :disabled="currentPage === 1" aria-label="上一页" @click="currentPage--"><ChevronLeft/></button>
+              <b>{{ currentPage }} / {{ numPages }}</b>
+              <button class="icon-btn" :disabled="currentPage === numPages" aria-label="下一页" @click="currentPage++"><ChevronRight/></button>
+            </footer>
+          </template>
+          <div v-else class="templates">
+            <article v-for="item in filteredTemplates" :key="item.id">
+              <div class="line"><ChannelIcon :channel="item.channel"/><span>{{ channels[item.channel].name }} · {{ item.channel }}</span></div>
+              <h2>{{ item.name }}</h2>
+              <p>{{ item.content }}</p>
+              <button class="text-btn" @click="newTask(item.id)">使用模板 <ArrowRight :size="16"/></button>
+            </article>
+          </div>
+        </section>
+      </div>
+    </main>
+    <NewTask v-if="modal === 'new'" :templates="templates" :initial-id="templateId" :initial-channel="channel"
+      @close="modal = null" @created="save($event, true)" @conflict="load"/>
+    <TaskDetails v-if="modal === 'details' && detail" :task="detail" :templates="templates" :loading="loading" :load-error="error"
+      @close="modal = null" @changed="save" @conflict="load"/>
+    <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
+      <div class="rules">
+        <h3>从草稿到回执</h3>
+        <p>新建草稿后，依次提交初审、通过初审、通过复核，最后点击「模拟发送」。初审和复核时都可以填写意见并驳回。</p>
+        <h3>虚拟收件人</h3>
+        <p>每次可输入 1 至 100 项，编号范围为 demo-001 至 demo-999。重复编号会自动合并。</p>
+        <h3>模拟结果</h3>
+        <p>demo-013 和 demo-099 会被拦截。尾号为 0 的编号模拟发送失败，其余编号模拟送达。所有通道均不会向外部发送消息。</p>
+      </div>
+      <template #footer><button class="btn primary" @click="modal = null"><Check/>知道了</button></template>
+    </Panel>
+  </div>
+</template>

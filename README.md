@@ -2,16 +2,18 @@
 
 用一组虚拟收件人，演练短信、邮件和富媒体消息从草稿、两级审核到逐条回执的完整流程。所有处理均在本地完成，不需要网关账号、真实号码或邮件地址。
 
-## 启动后端
+## 启动控制台
 
-使用 JDK 17 和 Maven 3.9，在项目根目录执行以下命令。
+使用 JDK 17、Maven 3.9 和 Node.js 22.12 以上版本，在项目根目录执行以下命令。
 
 ```sh
-mvn -f server/pom.xml verify
+npm --prefix web ci
+npm --prefix web run build
+mvn -f server/pom.xml -Pweb clean verify
 java -jar server/target/relaydesk-0.1.0.jar
 ```
 
-打开 [模板列表](http://127.0.0.1:8080/api/templates) 查看可用内容。按照 [API 演练](docs/api.md) 创建并审核任务。
+打开 [控制台](http://127.0.0.1:8080)，选择「新建任务」，填写名称，点击「填入示例」，创建草稿后依次提交初审、通过初审和复核，最后模拟发送。也可按照 [API 演练](docs/api.md) 在终端创建并审核任务。
 
 ## 设计要点
 

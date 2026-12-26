@@ -1,0 +1,108 @@
+dialog {
+  margin: 0 0 0 auto;
+  width: min(525px, 100vw);
+  max-width: 100vw;
+  height: 100%;
+  max-height: 100%;
+  border: none;
+  padding: 0;
+  color: var(--ink);
+  background: white;
+  box-shadow: -8px 0 60px #0f173027;
+}
+dialog[open] { animation: enter .2s ease-out }
+dialog::backdrop { background: #10193558; backdrop-filter: blur(2px) }
+dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px)); border-radius: 17px; max-height: 92dvh }
+@keyframes enter { from { opacity: .7; transform: translateX(14px) } }
+.panel { display: flex; flex-direction: column; height: 100%; max-height: 100dvh; --space: 25px }
+.compact .panel { max-height: 92dvh }
+.panel-head, .panel-foot, .detail-title, .receipt, .panel label { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+.panel-head { border-bottom: 1px solid var(--line); padding: 16px var(--space) }
+.panel-head h2 { font-size: 18px }
+.panel-content { flex: 1 1 auto; overflow-y: auto; padding: 24px var(--space) }
+.panel-foot {
+  border-top: 1px solid var(--line);
+  padding: 17px var(--space) max(17px, env(safe-area-inset-bottom));
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  box-shadow: 0 -3px 14px #10245404;
+}
+.panel-foot .cancel-task { margin-right: auto; color: var(--sub) }
+.panel-foot .danger { color: white; background: var(--red); border-color: var(--red) }
+.panel-foot .danger:hover:enabled { color: white; background: #b82f46; border-color: #b82f46 }
+.panel-foot .danger-outline { color: var(--red); border-color: #f0c4ca }
+.notice {
+  display: flex;
+  align-items: center;
+  flex-basis: 100%;
+  gap: 8px;
+  padding: 11px 14px;
+  line-height: 1.65;
+  font-size: 13px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.notice svg { width: 17px; height: 17px }
+.notice .text-btn { margin-left: auto }
+.notice.error { color: #b4364c; background: #fff1f4 }
+.notice.success { color: #087458; background: #e7f9f2 }
+.workspace > .notice { margin-bottom: 20px }
+.panel fieldset { border: 0; padding: 0; min-width: 0 }
+.panel label { margin-bottom: 9px; font-size: 14px; font-weight: 580 }
+.panel label:not(:first-child) { margin-top: 24px }
+.panel label small { color: #8a94a9; font-size: 12px; font-weight: normal }
+.panel input, .panel textarea, .panel select { display: block; width: 100%; min-height: 41px }
+.panel .hint, .panel .invalid, .panel .summary {
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.panel .invalid { color: var(--red) }
+.panel .summary { color: var(--accent) }
+.panel .preview { margin-top: 16px; background: #f7f8fc; border: 1px solid #eceff6; border-radius: 11px; padding: 16px }
+.panel .preview p { margin-top: 12px; color: #3b4862; line-height: 1.8; white-space: pre-wrap }
+.detail-title { align-items: flex-start }
+.detail-title h2 { font-size: 19px; line-height: 1.45; overflow-wrap: anywhere }
+.detail .task-id { font-size: 12px }
+.tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-top: 15px }
+.tabs button { padding: 14px 0; color: var(--sub); border-bottom: 2px solid transparent }
+.tabs .selected { color: var(--accent); border-color: currentColor; font-weight: 600 }
+.timeline { list-style: none; padding: 23px 4px }
+.timeline li { padding: 0 0 26px 23px; position: relative; display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px }
+.timeline li:not(:last-child)::after { content: ''; position: absolute; top: 12px; left: 4px; height: 100%; width: 1px; background: var(--line) }
+.timeline li::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: 0;
+  border-radius: 50%;
+  width: 9px;
+  height: 9px;
+  background: #bfc7db;
+  z-index: 1;
+}
+.timeline li:last-child::before { background: var(--accent); box-shadow: 0 0 0 4px var(--soft) }
+.timeline strong { font-weight: 580 }
+.timeline time { margin-left: auto; color: #7a869d; font-size: 12px }
+.timeline p { color: #56617c; flex-basis: 100%; font-size: 13px; white-space: pre-wrap }
+.receipt-filters { display: flex; flex-wrap: wrap; gap: 5px; margin: 16px 0 10px }
+.receipt-filters button { padding: 6px 8px; border-radius: 7px; color: var(--sub); font-size: 12px }
+.receipt-filters button:hover { background: #f6f7fc }
+.receipt-filters .sel { color: var(--accent); background: var(--soft); font-weight: 600 }
+.receipt { padding: 11px 5px; border-bottom: 1px solid #eef0f6 }
+.receipt code { color: #42516a; font-size: 13px }
+.confirm { flex-basis: 100% }
+.confirm textarea { max-height: 23dvh }
+.rules h3 { font-size: 15px; margin-bottom: 7px }
+.rules p { color: #52607a }
+.rules p + h3 { margin-top: 21px }
+@media (max-width: 540px) {
+  .panel { --space: 17px }
+  .panel-foot { gap: 8px }
+  .panel .btn { padding: 0 12px }
+  .tabs { gap: 16px }
+  .tabs button { font-size: 13px }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important }
+}

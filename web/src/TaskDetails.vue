@@ -1,0 +1,141 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { CircleAlert, CircleCheck, RefreshCw } from '@lucide/vue'
+import ChannelIcon from './ChannelIcon.vue'
+import Panel from './Panel.vue'
+import {
+  actionLabels, ApiError, channels, eventLabels, localTime, receiptLabels, request, stages,
+  type Action, type ReceiptStatus, type Stage, type Task, type Template,
+} from './relay'
+
+const props = defineProps<{ task: Task, templates: Template[], loading: boolean, loadError: string }>()
+const emit = defineEmits<{ changed: [task: Task], close: [], conflict: [] }>()
+const nextStep: Partial<Record<Stage, Action>> = {
+  DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH',
+}
+const primary = computed(() => nextStep[props.task.status])
+const currentTemplate = computed(() => props.templates.find(t => t.id === props.task.templateId))
+const canReject = computed(() => props.task.status === 'PENDING' || props.task.status === 'REVIEW')
+const filter = ref<ReceiptStatus | 'ALL'>('ALL')
+const receipts = computed(() => props.task.receipts.filter(r => filter.value === 'ALL' || r.status === filter.value))
+const waiting = computed(() => props.task.receipts.filter(r => r.status === 'WAITING').length)
+const blocked = computed(() => props.task.receipts.filter(r => r.status === 'BLOCKED').length)
+const events = computed(() => [...props.task.events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
+const tab = ref<'events' | 'receipts'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
+const busy = ref(false)
+const confirm = ref<Action | null>(null)
+const note = ref('')
+const noteCount = computed(() => Array.from(note.value.trim()).length)
+const error = ref('')
+const success = ref('')
+const stale = ref(false)
+watch(() => props.task, () => {
+  confirm.value = null
+  note.value = ''
+  filter.value = 'ALL'
+  stale.value = false
+})
+function promptFor(action: Action) {
+  success.value = ''
+  error.value = ''
+  confirm.value = action
+}
+async function run(action: Action) {
+  if (busy.value || props.loading || stale.value) return
+  error.value = ''
+  success.value = ''
+  if (action === 'REJECT' && !note.value.trim()) { error.value = '请填写驳回意见。'; return }
+  if (action === 'REJECT' && noteCount.value > 200) { error.value = '驳回意见最多 200 个字符。'; return }
+  busy.value = true
+  try {
+    const task = await request<Task>('tasks/' + encodeURIComponent(props.task.id) + '/actions', {
+      version: props.task.version, action,
+      ...(action === 'REJECT' ? { note: note.value.trim() } : {}),
+    })
+    success.value = eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
+    tab.value = task.status === 'COMPLETED' ? 'receipts' : 'events'
+    emit('changed', task)
+  } catch (e) {
+    error.value = (e as Error).message
+    if (e instanceof ApiError && e.status === 409) {
+      stale.value = true
+      confirm.value = null
+      error.value += ' 请核对最新状态。'
+      emit('conflict')
+    }
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <Panel title="任务详情" :busy="busy" @close="emit('close')">
+    <div class="detail">
+      <div class="detail-title">
+        <h2>{{ task.title }}</h2>
+        <span :class="['badge',task.status]">{{ stages[task.status] }}</span>
+      </div>
+      <p class="task-id">{{ task.id }}</p>
+      <div class="preview">
+        <div class="line">
+          <ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }} · {{ currentTemplate?.name || task.templateId }}
+        </div>
+        <p>{{ task.content }}</p>
+      </div>
+      <div class="tabs">
+        <button :class="{ selected: tab === 'events' }" @click="tab = 'events'">操作记录</button>
+        <button :class="{ selected: tab === 'receipts' }" @click="tab = 'receipts'">收件人与回执（{{ task.receipts.length }}）</button>
+      </div>
+      <ol v-if="tab === 'events'" class="timeline">
+        <li v-for="(event, i) in events" :key="i">
+          <strong>{{ eventLabels[event.action] || event.action }}</strong>
+          <time :datetime="event.at">{{ localTime(event.at, true) }}</time>
+          <p v-if="event.note">{{ event.note }}</p>
+        </li>
+      </ol>
+      <section v-else class="receipts">
+        <div class="receipt-filters">
+          <button :class="{ sel: filter === 'ALL' }" @click="filter = 'ALL'">全部 {{ task.receipts.length }}</button>
+          <button v-for="(label, name) in receiptLabels" :key="name" :class="{ sel: filter === name }" @click="filter = name">
+            {{ label }} {{ task.receipts.filter(r => r.status === name).length }}
+          </button>
+        </div>
+        <p v-if="!receipts.length" class="hint">当前没有此类回执。</p>
+        <div class="receipt" v-for="r in receipts" :key="r.recipient">
+          <code>{{ r.recipient }}</code>
+          <span :class="['badge',r.status]">{{ receiptLabels[r.status] }}</span>
+        </div>
+      </section>
+    </div>
+    <template #footer>
+      <div v-if="error || (stale && loadError)" class="notice error" role="alert">
+        <CircleAlert/>{{ (stale && loadError) || error }}
+        <button v-if="stale && !loading" class="text-btn" @click="emit('conflict')">重试刷新</button>
+      </div>
+      <div v-if="success" class="notice success" role="status"><CircleCheck/>{{ success }}</div>
+      <template v-if="confirm">
+        <div class="confirm">
+          <template v-if="confirm === 'REJECT'">
+            <label for="reason">驳回意见 <small>{{ noteCount }} / 200</small></label>
+            <textarea v-model="note" :disabled="busy" id="reason" placeholder="请说明驳回原因" rows="3"></textarea>
+          </template>
+          <p v-else-if="confirm === 'DISPATCH'">确认向 {{ waiting }} 位虚拟收件人模拟投递？已拦截 {{ blocked }} 位，不会发送真实消息。</p>
+          <p v-else>确认取消该任务？已取消的任务无法再次提交。</p>
+        </div>
+        <button class="btn" :disabled="busy" @click="confirm = null; error = ''">返回</button>
+        <button class="btn" :class="confirm === 'DISPATCH' ? 'primary' : 'danger'" :disabled="busy || loading" @click="run(confirm)">
+          <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
+        </button>
+      </template>
+      <template v-else-if="primary && !stale">
+        <button class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
+        <button v-if="canReject" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
+        <button class="btn primary" :disabled="busy || loading" @click="primary === 'DISPATCH' ? promptFor(primary) : run(primary)">
+          <RefreshCw v-if="busy" class="spin"/>{{ actionLabels[primary] }}
+        </button>
+      </template>
+      <button v-else class="btn" @click="emit('close')">关闭</button>
+    </template>
+  </Panel>
+</template>

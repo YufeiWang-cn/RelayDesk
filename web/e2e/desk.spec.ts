@@ -1,0 +1,78 @@
+import { expect, test, type Page } from '@playwright/test'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const search = (page: Page) => page.getByRole('searchbox')
+
+test('desktop · filters, detail and template navigation', async ({ page }) => {
+  await page.goto('/')
+  const rows = page.locator('tbody tr')
+  await expect(rows).toHaveCount(8)
+  if (process.env.CAPTURE_DOCS) {
+    await page.screenshot({ path: '../docs/images/console.png', fullPage: true, animations: 'disabled' })
+  }
+  await page.getByRole('button', { name: /^待审核/ }).click()
+  await expect(rows).toHaveCount(2)
+  await search(page).fill('RD-1007')
+  await expect(rows).toHaveCount(1)
+  await button(page, '查看 社区新成员欢迎计划').click()
+  await expect(page.getByRole('dialog').getByText('初审通过', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await button(page, '消息模板').click()
+  await expect(page.locator('article')).toHaveCount(6)
+  await search(page).fill('到站')
+  await button(page, '使用模板').click()
+  await expect(page.locator('#template')).toHaveValue('arrival')
+})
+
+test('draft · validation, review, delivery and receipts after refresh', async ({ page }) => {
+  await page.goto('/')
+  await button(page, '新建任务').click()
+  await page.locator('#title').fill('回执验证')
+  const recipients = page.locator('#recipients')
+  await recipients.fill('demo-013, demo-099')
+  await expect(button(page, '创建草稿')).toBeDisabled()
+  await recipients.fill('demo-001, demo-010，demo-013 demo-001')
+  await expect(page.getByText('，已合并 1 项重复编号')).toBeVisible()
+  await button(page, '创建草稿').click()
+  for (const action of ['提交初审', '初审通过', '复核通过', '模拟发送']) {
+    await button(page, action).click()
+  }
+  await expect(page.getByText(/确认向 2 位虚拟收件人模拟投递/)).toBeVisible()
+  await button(page, '确认模拟发送').click()
+  await expect(page.locator('.receipt')).toHaveCount(3)
+  await page.reload()
+  await button(page, '查看 回执验证').click()
+  const receipts = page.locator('.receipt')
+  await expect(receipts).toHaveText([/demo-001.*已送达/, /demo-010.*发送失败/, /demo-013.*已拦截/])
+  await button(page, '发送失败 1').click()
+  await expect(receipts).toHaveCount(1)
+  await button(page, '操作记录').click()
+  await expect(page.locator('.timeline li')).toHaveCount(5)
+})
+
+test('a concurrent review refreshes the stale dialog without overwriting the winner', async ({ page, request }) => {
+  await page.goto('/')
+  await button(page, '查看 周末影像展 · 首场邀请').click()
+  const review = await request.post('/api/tasks/RD-1008/actions', { data: { action: 'APPROVE', version: 2 } })
+  expect(review.status()).toBe(200)
+  await button(page, '初审通过').click()
+  await expect(page.getByRole('alert')).toContainText('核对最新状态')
+  await expect(button(page, '复核通过')).toBeVisible()
+  await expect(page.locator('.timeline li')).toHaveCount(3)
+})
+
+test('mobile · no horizontal overflow and a rejection needs a reason', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await search(page).fill('RD-1007')
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await button(page, '查看 社区新成员欢迎计划').click()
+  await button(page, '驳回').click()
+  await button(page, '确认驳回').click()
+  await expect(page.getByRole('alert')).toContainText('驳回意见')
+  await page.locator('#reason').fill('请核对模板')
+  await button(page, '确认驳回').click()
+  await expect(page.locator('.timeline')).toContainText('请核对模板')
+  await expect(page.locator('.detail-title')).toContainText('已驳回')
+})

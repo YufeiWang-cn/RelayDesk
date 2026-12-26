@@ -1,0 +1,86 @@
+import { Mail, MessageSquare, MessagesSquare } from '@lucide/vue'
+
+export const channels = {
+  SMS: { name: '短信', icon: MessageSquare },
+  EMAIL: { name: '邮件', icon: Mail },
+  RCS: { name: '富媒体消息', icon: MessagesSquare },
+}
+export type Channel = keyof typeof channels
+export const channelIds: Channel[] = ['SMS', 'EMAIL', 'RCS']
+export const stages = {
+  DRAFT: '草稿', PENDING: '待初审', REVIEW: '待复核', APPROVED: '待发送',
+  REJECTED: '已驳回', COMPLETED: '已完成', CANCELLED: '已取消',
+}
+export type Stage = keyof typeof stages
+export const receiptLabels = {
+  WAITING: '待发送', BLOCKED: '已拦截', DELIVERED: '已送达', FAILED: '发送失败',
+}
+export type ReceiptStatus = keyof typeof receiptLabels
+export interface Template {
+  id: string
+  name: string
+  channel: Channel
+  content: string
+}
+export interface Task {
+  id: string
+  title: string
+  templateId: string
+  channel: Channel
+  content: string
+  status: Stage
+  version: number
+  createdAt: string
+  updatedAt: string
+  receipts: { recipient: string, status: ReceiptStatus }[]
+  events: { action: string, at: string, note: string }[]
+}
+export const actionLabels = {
+  SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',
+  DISPATCH: '模拟发送', REJECT: '驳回', CANCEL: '取消任务',
+}
+export type Action = keyof typeof actionLabels
+export const eventLabels: Record<string, string> = {
+  CREATE: '创建草稿', ...actionLabels, REJECT: '已驳回', DISPATCH: '完成模拟发送', CANCEL: '已取消任务',
+}
+
+const two = (n: number) => String(n).padStart(2, '0')
+export function localTime(iso: string, withSeconds = false) {
+  const d = new Date(iso)
+  return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) +
+    ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + (withSeconds ? ':' + two(d.getSeconds()) : '')
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+export async function request<T>(path: string, body?: unknown, key?: string): Promise<T> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch('/api/' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(key ? { 'Idempotency-Key': key } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+      cache: 'no-store',
+    })
+    const data = await response.json().catch(() => undefined)
+    if (!response.ok) throw new ApiError(data?.message || '请求失败（' + response.status + '），请稍后重试。', response.status)
+    if (data === undefined) throw new ApiError('未收到有效数据，请检查本地服务。', response.status)
+    return data as T
+  } catch (err) {
+    if (err instanceof ApiError) throw err
+    throw new ApiError(controller.signal.aborted ? '请求超时，请刷新核对任务状态。' : '无法连接本地服务，请检查服务状态后重试。', 0)
+  } finally {
+    clearTimeout(timer)
+  }
+}
