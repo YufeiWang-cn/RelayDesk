@@ -75,7 +75,8 @@ const canReject = computed(() => props.task.status === 'PENDING' || props.task.s
 const filter = ref<ReceiptStatus | 'ALL'>('ALL')
 const receiptFilters = computed(() => {
   const { NOT_SENT, WAITING, ...results } = receiptLabels
-  return ['REJECTED', 'CANCELLED', 'EXPIRED'].includes(props.task.status)
+  if (props.task.status === 'EXPIRED') return { NOT_SENT, BLOCKED: results.BLOCKED }
+  return ['REJECTED', 'CANCELLED'].includes(props.task.status)
     ? { NOT_SENT, ...results } : { WAITING, ...results }
 })
 const receipts = computed(() => props.task.receipts.filter(r => filter.value === 'ALL' || r.status === filter.value))
@@ -130,15 +131,13 @@ watch(() => props.task, (task, previous) => {
       error.value = '暂未查到下一次申请，请核对任务状态后重试。'
     }
   }
+  filter.value = 'ALL'
   if (previous.status === 'SCHEDULED' && task.status === 'COMPLETED') {
     success.value = '定时模拟发送已完成，可查看投递回执。'
     tab.value = 'receipts'
-  } else {
-    filter.value = 'ALL'
-    if (previous.status !== task.status && (task.status === 'ON_HOLD' || task.status === 'EXPIRED')) {
-      success.value = ''
-      error.value = ''
-    }
+  } else if (previous.status !== task.status && (task.status === 'ON_HOLD' || task.status === 'EXPIRED')) {
+    success.value = ''
+    error.value = ''
   }
   stale.value = false
 })
@@ -365,8 +364,8 @@ async function run(action: Operation) {
             {{ label }} {{ task.receipts.filter(r => r.status === name).length }}
           </button>
         </div>
-        <ReceiptExport v-if="task.status === 'COMPLETED'" :task-id="task.id" :status="filter"
-          :count="receipts.length" :loading="loading || busy"/>
+        <ReceiptExport v-if="task.status === 'COMPLETED' || task.status === 'EXPIRED'" :task-id="task.id"
+          :expired="task.status === 'EXPIRED'" :status="filter" :count="receipts.length" :loading="loading || busy"/>
         <p v-if="!receipts.length" class="hint">当前没有此类回执。</p>
         <div class="receipt" v-for="r in receipts" :key="r.recipient">
           <code>{{ r.recipient }}</code>

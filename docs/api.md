@@ -190,9 +190,16 @@ curl -i "$base/tasks/$id/reapply" \
 - 要定位最新申请，可以在 `GET /api/tasks` 中按对应的 `sourceTaskId` 或 `revisionOf` 筛选，取 `generation` 最大的记录。
 - 请求只接受两个正整数。缺少字段、类型错误或自填名单返回 `400`。非创建身份返回 `403`。版本、代次或状态不符、已投递、过期后新申请重试均返回 `409`。查询已成功的重放结果不受日期跨日影响。
 
-## 8. 导出已完成任务的回执
+## 8. 导出已完成或已过期任务的回执
 
-`GET /api/tasks/{id}/receipts.csv` 默认导出全部结果。可传入一个区分大小写的 `status` 参数，取值为 `ALL`、`DELIVERED`、`FAILED` 或 `BLOCKED`。下例使用内置的已完成任务，先检查响应头，再将失败回执保存到临时目录。
+`GET /api/tasks/{id}/receipts.csv` 默认导出全部结果。可传入一个区分大小写的 `status` 参数。可选值和时间列取决于任务状态。
+
+| 任务状态 | 可选的 `status` | 文件名 |
+| --- | --- | --- |
+| 已完成 `COMPLETED` | `ALL`、`DELIVERED`、`FAILED`、`BLOCKED` | `relaydesk-{id}-{status}.csv` |
+| 已过期 `EXPIRED` | `ALL`、`NOT_SENT`、`BLOCKED` | `relaydesk-{id}-EXPIRED-{status}.csv` |
+
+下例使用内置的已完成任务，输出响应头并将失败回执保存到临时目录。
 
 ```sh
 out=$(mktemp -d)
@@ -207,10 +214,15 @@ curl -fsS -D - "$base/tasks/RD-1006/receipts.csv?status=FAILED" \
 | 任务编号、任务版本 | 当前导出的任务及快照版本 |
 | 投递通道 | `SMS`、`EMAIL` 或 `RCS` |
 | 虚拟收件人 | 去重后的 `demo-001` 至 `demo-999` |
-| 回执状态 | `DELIVERED`、`FAILED` 或 `BLOCKED` |
-| 投递完成时间(UTC) | 任务完成时刻，所有行共享同一个 ISO 8601 时间 |
+| 回执状态 | 已完成时为 `DELIVERED`、`FAILED` 或 `BLOCKED`，过期时为 `NOT_SENT` 或 `BLOCKED` |
+| 投递完成时间(UTC) | 仅已完成文件的第 6 列，任务完成时刻 |
+| 过期记录时间(UTC) | 仅过期文件的第 6 列，系统写入 `EXPIRE` 事件的时刻，可能晚于实际截止时间 |
+| 任务类型 | 仅过期文件的第 7 列，`INITIAL` 代表首发（含修订），`RETRY` 代表失败重试 |
+| 重试来源编号 | 仅过期文件的第 8 列，重试时为 `sourceTaskId`，首发时保留空列 |
 
-接口只读，不改写任务和事件。错误的参数名、空值、重复参数或不支持的状态返回 `400`，任务不存在返回 `404`，尚未完成、已取消或已驳回返回 `409`。下载前应确认成功状态和响应类型，避免把错误响应当作回执文件保存。
+两类时间都取自终态快照的 `updatedAt`，采用 ISO 8601 UTC 格式。已完成文件沿用原有六列。若重试任务过期，查询该重试任务的 `receipts.csv?status=NOT_SENT` 可以核对哪些收件人未参与重试。再用「重试来源编号」查询原任务的 `receipts.csv?status=FAILED`，两份名单应一致。
+
+接口只读，不改写任务和事件。错误的参数名、空值、重复参数或与任务状态不匹配的筛选返回 `400`，任务不存在返回 `404`。其余任务状态（包括待人工确认、已取消和已驳回）或快照中的回执与终态不符时返回 `409`。下载前应确认成功状态和响应类型，避免把错误响应当作回执文件保存。
 
 ## 9. 维护虚拟收件人分组
 

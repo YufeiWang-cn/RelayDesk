@@ -4,14 +4,16 @@ import { CircleAlert, Download, RefreshCw } from '@lucide/vue'
 import { receiptLabels, type ReceiptStatus } from './relay'
 
 const props = defineProps<{
-  taskId: string, status: ReceiptStatus | 'ALL', count: number, loading: boolean
+  taskId: string, expired: boolean, status: ReceiptStatus | 'ALL', count: number, loading: boolean
 }>()
 const range = computed(() => (props.status === 'ALL' ? '全部回执' : receiptLabels[props.status]) + ' · ' + props.count + ' 行')
 const pending = ref('')
 const recent = ref<ReceiptStatus | 'ALL'>()
 const error = ref('')
-const disabled = computed(() => props.loading || !!pending.value || !props.count ||
-  props.status === 'WAITING' || props.status === 'NOT_SENT' || recent.value === props.status)
+const allowed = computed(() => props.expired
+  ? ['ALL', 'NOT_SENT', 'BLOCKED'].includes(props.status)
+  : ['ALL', 'DELIVERED', 'FAILED', 'BLOCKED'].includes(props.status))
+const disabled = computed(() => props.loading || !!pending.value || !props.count || !allowed.value || recent.value === props.status)
 let active: AbortController | undefined
 let cooldown: number | undefined
 
@@ -24,7 +26,7 @@ onBeforeUnmount(() => {
 
 async function download() {
   if (disabled.value) return
-  const { taskId, status } = props
+  const { taskId, expired, status } = props
   const controller = new AbortController()
   active = controller
   pending.value = range.value
@@ -48,7 +50,7 @@ async function download() {
     const url = URL.createObjectURL(file)
     try {
       link.href = url
-      link.download = 'relaydesk-' + taskId.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + status + '.csv'
+      link.download = 'relaydesk-' + taskId.replace(/[^a-zA-Z0-9_-]/g, '_') + (expired ? '-EXPIRED-' : '-') + status + '.csv'
       document.body.append(link)
       link.click()
       recent.value = status
@@ -75,6 +77,7 @@ async function download() {
     <button class="btn" :disabled="disabled" @click="download">
       <RefreshCw v-if="pending" class="spin"/><Download v-else/>导出 CSV
     </button>
+    <small v-if="expired" class="expiry-time-note">过期记录时间为系统处理时间（UTC）。</small>
   </div>
   <div v-if="error" class="notice error" role="alert">
     <CircleAlert/>{{ error }} 可重新点击「导出 CSV」。
@@ -96,6 +99,7 @@ async function download() {
   font-size: 13px;
 }
 .receipt-export span { flex: 1 1 110px; line-height: 1.6 }
+.expiry-time-note { flex-basis: 100%; color: #606d87; font-size: 12px; line-height: 1.5 }
 .receipt-export .btn { color: var(--accent); height: 36px; padding: 0 11px; font-size: 13px; margin-left: auto }
 .receipt-export .btn svg { width: 16px; height: 16px }
 </style>

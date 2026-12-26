@@ -61,6 +61,8 @@ class TaskApiTest {
     private static final String SCHEDULE = TASKS + "/{id}/schedule";
     private static final String RECEIPTS_CSV = TASKS + "/{id}/receipts.csv";
     private static final String CSV_HEADER = "\uFEFF任务编号,任务版本,投递通道,虚拟收件人,回执状态,投递完成时间(UTC)\r\n";
+    private static final String EXPIRED_CSV_HEADER =
+            "\uFEFF任务编号,任务版本,投递通道,虚拟收件人,回执状态,过期记录时间(UTC),任务类型,重试来源编号\r\n";
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -631,6 +633,83 @@ class TaskApiTest {
     }
 
     @Test
+    void expiredInitialCsvPreservesOrderAndTheEmptySourceColumnForEveryFilter(@Autowired TaskStore store) throws Exception {
+        Instant start = Instant.parse("2025-01-01T10:00:00Z");
+        Instant recorded = Instant.parse("2025-01-01T10:17:23.456789Z");
+        Task draft = Task.create("csv-expired-initial", "到站通知", TemplateCatalog.require("arrival"),
+                List.of("demo-020", "demo-099", "demo-007", "demo-013"), start, AUTHOR);
+        Task scheduled = approveForExport(draft).schedule(4, start.plusSeconds(60), start.plusSeconds(4), AUTHOR);
+        Task expired = scheduled.dispatchDue(recorded);
+        assertThat(expired.status()).isEqualTo(EXPIRED);
+        assertThat(expired.updatedAt()).isEqualTo(recorded);
+        store.insert(expired.id(), "{}", expired);
+
+        String prefix = expired.id() + ",6,SMS,";
+        String suffix = "," + recorded + ",INITIAL,\r\n";
+        String first = prefix + "demo-020,NOT_SENT" + suffix;
+        String second = prefix + "demo-099,BLOCKED" + suffix;
+        String third = prefix + "demo-007,NOT_SENT" + suffix;
+        String fourth = prefix + "demo-013,BLOCKED" + suffix;
+        assertExpiredCsv(expired, null, first + second + third + fourth);
+        assertExpiredCsv(expired, "ALL", first + second + third + fourth);
+        assertExpiredCsv(expired, "NOT_SENT", first + third);
+        assertExpiredCsv(expired, "BLOCKED", second + fourth);
+        for (String invalid : List.of("DELIVERED", "FAILED", "WAITING", "UNKNOWN", "")) {
+            error(mvc.perform(get(RECEIPTS_CSV, expired.id()).param("status", invalid)), 400);
+        }
+        error(mvc.perform(get(RECEIPTS_CSV, expired.id()).param("status", "ALL", "NOT_SENT")), 400);
+        error(mvc.perform(get(RECEIPTS_CSV, expired.id()).param("unknown", "ALL")), 400);
+        assertThat(detail(expired.id())).isEqualTo(expired);
+    }
+
+    @Test
+    void expiredRetryCsvUsesItsOwnExpiryTimeAndOnlyTheOriginalFailedRecipients(@Autowired TaskStore store) throws Exception {
+        Instant start = Instant.parse("2025-01-01T10:00:00Z");
+        Instant recorded = Instant.parse("2025-01-02T00:02:31Z");
+        Task draft = Task.create("csv-survey-source", "调研", TemplateCatalog.require("survey"),
+                List.of("demo-020", "demo-013", "demo-007", "demo-010"), start, AUTHOR,
+                Map.of("deadline", "2025-01-01"));
+        Task source = approveForExport(draft).apply(Action.DISPATCH, 4, "", start.plusSeconds(4), AUTHOR);
+        Task retry = source.retryDraft("csv-expired-retry", source.version(), start.plusSeconds(5), AUTHOR);
+        Task pending = retry.apply(Action.SUBMIT, 1, "", start.plusSeconds(6), AUTHOR);
+        Task expired = pending.processDue(recorded);
+        assertThat(expired.status()).isEqualTo(EXPIRED);
+        assertThat(expired.updatedAt()).isEqualTo(recorded);
+        store.insert(source.id(), "{}", source);
+        store.insert("retry:" + source.id(), json.writeValueAsString(Map.of("version", source.version())), expired);
+
+        String suffix = ",NOT_SENT," + recorded + ",RETRY," + source.id() + "\r\n";
+        String rows = expired.id() + ",3,RCS,demo-020" + suffix + expired.id() + ",3,RCS,demo-010" + suffix;
+        assertExpiredCsv(expired, null, rows);
+        assertExpiredCsv(expired, "NOT_SENT", rows);
+        assertExpiredCsv(expired, "BLOCKED", "");
+        error(mvc.perform(get(RECEIPTS_CSV, source.id()).param("status", "NOT_SENT")), 400);
+        assertThat(csv(source, "FAILED")).startsWith(CSV_HEADER).doesNotContain("RETRY", expired.id());
+        assertThat(detail(expired.id())).isEqualTo(expired);
+        assertThat(detail(source.id())).isEqualTo(source);
+    }
+
+    @Test
+    void exportRejectsUnsafeSourceIdsAndMismatchedResultsEvenOutsideTheFilter(@Autowired TaskStore store) throws Exception {
+        Instant start = Instant.parse("2025-01-01T10:00:00Z");
+        Task draft = Task.create("csv-invalid-results", "到站通知", TemplateCatalog.require("arrival"),
+                List.of("demo-007", "demo-013"), start, AUTHOR);
+        Task expired = approveForExport(draft).schedule(4, start.plusSeconds(60), start.plusSeconds(4), AUTHOR)
+                .processDue(start.plusSeconds(400));
+
+        ObjectNode mixed = json.valueToTree(expired);
+        ((ObjectNode) mixed.get("receipts").get(0)).put("status", "DELIVERED");
+        store.insert(expired.id(), "{}", json.treeToValue(mixed, Task.class));
+        error(mvc.perform(get(RECEIPTS_CSV, expired.id()).param("status", "BLOCKED")), 409);
+
+        ObjectNode unsafe = json.valueToTree(expired);
+        String id = "csv-invalid-source";
+        unsafe.put("id", id).put("sourceTaskId", "extra,column").put("generation", 1);
+        store.insert(id, "{}", json.treeToValue(unsafe, Task.class));
+        error(mvc.perform(get(RECEIPTS_CSV, id)), 409);
+    }
+
+    @Test
     void taskSnapshotsExposeTheTemplatePolicyAndOlderSnapshotsRecoverTheSamePolicy() throws Exception {
         var policies = Map.of(
                 "arrival", new DeliveryPolicy(5, DeliveryPolicy.LateAction.EXPIRE),
@@ -668,6 +747,7 @@ class TaskApiTest {
         Task held = scheduled.dispatchDue(start.plusSeconds(7300));
         assertThat(held.status()).isEqualTo(ON_HOLD);
         store.insert(held.id(), "{}", held);
+        error(mvc.perform(get(RECEIPTS_CSV, held.id())), 409);
         for (Actor actor : List.of(ADMIN, REVIEWER, VERIFIER)) {
             error(act(actor, held, "RELEASE", ""), 403);
         }
@@ -771,6 +851,24 @@ class TaskApiTest {
 
     private ResultActions schedule(Task task, String scheduledAt) throws Exception {
         return send(post(SCHEDULE, task.id()), Map.of("version", task.version(), "scheduledAt", scheduledAt));
+    }
+
+    private Task approveForExport(Task draft) {
+        Instant start = draft.createdAt();
+        Task pending = draft.apply(Action.SUBMIT, 1, "", start.plusSeconds(1), AUTHOR);
+        Task review = pending.apply(Action.APPROVE, 2, "", start.plusSeconds(2), REVIEWER);
+        return review.apply(Action.CONFIRM, 3, "", start.plusSeconds(3), VERIFIER);
+    }
+
+    private void assertExpiredCsv(Task task, String filter, String rows) throws Exception {
+        var request = get(RECEIPTS_CSV, task.id());
+        if (filter != null) request.param("status", filter);
+        String filename = "relaydesk-" + task.id() + "-EXPIRED-" + (filter == null ? "ALL" : filter) + ".csv";
+        mvc.perform(request).andExpect(status().isOk())
+                .andExpect(content().contentType("text/csv;charset=UTF-8"))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"" + filename + "\""))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().bytes((EXPIRED_CSV_HEADER + rows).getBytes(UTF_8)));
     }
 
     private String csv(Task task, String filter) throws Exception {

@@ -18,7 +18,7 @@ import { channelIds, channels, localTime, request, stages, type Channel, type St
 const pages = {
   tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
   templates: { title: '消息模板', description: '选择预设内容，快速创建群发任务。' },
-  insights: { title: '投递分析', description: '核对首次投递、重试恢复和仍未送达的收件人。' },
+  insights: { title: '投递分析', description: '核对首发、重试恢复和过期未投递记录。' },
 }
 type Page = keyof typeof pages
 type Filter = Stage | 'ALL' | 'AUDIT'
@@ -358,6 +358,8 @@ onBeforeUnmount(() => {
         <p>每次可输入 1 至 100 项，编号范围为 demo-001 至 demo-999。重复编号会自动合并。</p>
         <h3>模拟结果</h3>
         <p>demo-013 和 demo-099 会被拦截。首次投递时，尾号为 0 的编号模拟发送失败，其余编号模拟送达。所有通道均不会向外部发送消息。</p>
+        <h3>投递分析与回执</h3>
+        <p>投递分析分别统计已完成的首发与重试。过期任务单独列出，未投递和拦截人次均不进入送达率。打开已完成或已过期任务的「收件人与回执」，可按当前筛选导出 CSV。过期记录时间为系统处理时间（UTC）。</p>
         <h3>重试失败项</h3>
         <p>重试仅面向原任务发送失败的收件人。实际重试投递一次后不能再次重试。编号末两位能被 20 整除的仍会失败，其余模拟恢复送达。</p>
         <h3>重新申请</h3>

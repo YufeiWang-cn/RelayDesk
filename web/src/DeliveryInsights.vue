@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronRight, CircleCheck, Inbox, Info } from '@lucide/vue'
+import { ChevronRight, CircleCheck, Inbox, Info, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import { deliveryReport } from './deliveryReport'
 import { channels, type Channel, type Task } from './relay'
@@ -10,6 +10,12 @@ const emit = defineEmits<{ open: [id: string] }>()
 const selected = ref<Channel | 'ALL'>('ALL')
 const report = computed(() => deliveryReport(props.tasks, selected.value))
 const total = computed(() => report.value.total)
+const retry = computed(() => report.value.retry)
+const expired = computed(() => report.value.expired)
+const expiredGroups = computed(() => [
+  { title: '过期首发', metric: 'expiredInitial', ...expired.value.initial },
+  { title: '过期重试', metric: 'expiredRetry', ...expired.value.retry },
+])
 const scope = computed(() => selected.value === 'ALL' ? '全部通道' : channels[selected.value].name)
 function rate(count: number, attempted: number) {
   return attempted ? (100 * count / attempted).toFixed(1) + '%' : '—'
@@ -63,7 +69,7 @@ const emptyTitle = computed(() => {
         <dl class="totals">
           <div><dt>首发尝试</dt><dd><strong data-metric="attempted">{{ total.attempted }}</strong> 人次</dd></div>
           <div><dt>首发失败</dt><dd><strong data-metric="failed">{{ total.failed }}</strong> 人次</dd></div>
-          <div><dt>已拦截</dt><dd><strong data-metric="blocked">{{ total.blocked }}</strong> 人次</dd></div>
+          <div><dt>首发拦截</dt><dd><strong data-metric="blocked">{{ total.blocked }}</strong> 人次</dd></div>
         </dl>
       </section>
 
@@ -92,12 +98,25 @@ const emptyTitle = computed(() => {
       </section>
     </div>
 
+    <section class="retry-overview board" aria-label="已完成重试">
+      <div class="retry-title">
+        <RotateCcw :size="18" aria-hidden="true"/>
+        <h2>已完成重试</h2>
+        <span><b data-metric="retryTasks">{{ retry.tasks }}</b> 个任务</span>
+      </div>
+      <dl class="totals">
+        <div><dt>实际尝试</dt><dd><strong data-metric="retryAttempted">{{ retry.attempted }}</strong> 人次</dd></div>
+        <div><dt>重试送达</dt><dd><strong data-metric="retryDelivered">{{ retry.delivered }}</strong> 人次</dd></div>
+        <div><dt>重试失败</dt><dd><strong data-metric="retryFailed">{{ retry.failed }}</strong> 人次</dd></div>
+      </dl>
+    </section>
+
     <p class="method">
       <Info :size="15" aria-hidden="true"/>
-      <span>按已完成的首发任务统计人次，同一收件人在不同任务中分别计数。送达率为首次送达与重试恢复之和除以首发尝试，拦截不计入分母。</span>
+      <span>按已完成的首发任务统计人次，修订计入首发，同一收件人在不同任务中分别计数。送达率为首次送达与重试恢复之和除以首发尝试，拦截不计入分母。重试恢复仅匹配同通道的首发失败项，按原任务和完整收件人编号去重。</span>
     </p>
 
-    <section class="unresolved board" aria-label="仍未送达的任务">
+    <section class="unresolved task-list board" aria-label="仍未送达的任务">
       <div class="section-title">
         <h2>仍未送达的任务</h2>
         <span>{{ report.unresolved.length }} 个任务 · {{ total.remaining }} 人次</span>
@@ -107,7 +126,7 @@ const emptyTitle = computed(() => {
           <span>首发任务</span><span>首发失败</span><span>重试恢复</span><span>仍未送达</span><span>操作</span>
         </div>
         <ul>
-          <li v-for="entry in report.unresolved" :key="entry.task.id" class="row-layout unresolved-row" :data-task-id="entry.task.id">
+          <li v-for="entry in report.unresolved" :key="entry.task.id" class="row-layout task-row unresolved-row" :data-task-id="entry.task.id">
             <div class="task">
               <ChannelIcon :channel="entry.task.channel"/>
               <div>
@@ -133,6 +152,49 @@ const emptyTitle = computed(() => {
         <p v-else>完成模拟发送后，可在这里查看投递结果。</p>
       </div>
     </section>
+
+    <section class="expired task-list board" :class="{ priority: !total.tasks && expired.entries.length }" aria-label="过期任务">
+      <div class="section-title">
+        <h2>过期任务</h2>
+        <span>{{ scope }} · {{ expired.entries.length }} 个任务</span>
+      </div>
+      <div class="expired-summary">
+        <div v-for="group in expiredGroups" :key="group.metric" class="expired-group">
+          <div>
+            <h3>{{ group.title }}</h3>
+            <span><b :data-metric="group.metric + 'Tasks'">{{ group.tasks }}</b> 个任务</span>
+          </div>
+          <dl>
+            <div><dt>未投递</dt><dd><strong :data-metric="group.metric + 'NotSent'">{{ group.notSent }}</strong> 人次</dd></div>
+            <div><dt>已拦截</dt><dd><strong :data-metric="group.metric + 'Blocked'">{{ group.blocked }}</strong> 人次</dd></div>
+          </dl>
+        </div>
+      </div>
+      <p class="expiry-method">过期记录单独统计，未投递与拦截人次均不计入送达率、失败或重试恢复。</p>
+      <template v-if="expired.entries.length">
+        <div class="row-layout columns" aria-hidden="true">
+          <span>任务名称</span><span>任务类型</span><span>未投递</span><span>已拦截</span><span>操作</span>
+        </div>
+        <ul>
+          <li v-for="entry in expired.entries" :key="entry.task.id" class="row-layout task-row expired-row" :data-task-id="entry.task.id">
+            <div class="task">
+              <ChannelIcon :channel="entry.task.channel"/>
+              <div>
+                <strong :title="entry.task.title">{{ entry.task.title }}</strong>
+                <small>{{ channels[entry.task.channel].name }} · {{ entry.task.id }}</small>
+              </div>
+            </div>
+            <span><small>任务类型</small>{{ entry.task.sourceTaskId ? '重试' : '首发' }}</span>
+            <span><small>未投递</small>{{ entry.notSent }}</span>
+            <span><small>已拦截</small>{{ entry.blocked }}</span>
+            <button type="button" class="text-btn" :aria-label="'查看过期任务 ' + entry.task.title" @click="emit('open', entry.task.id)">
+              查看详情 <ChevronRight :size="15"/>
+            </button>
+          </li>
+        </ul>
+      </template>
+      <p v-else class="expired-empty">暂无过期任务</p>
+    </section>
   </div>
 </template>
 
@@ -142,6 +204,8 @@ const emptyTitle = computed(() => {
   --recovery-color: #15b89b;
   --failure-color: #f27b76;
   --pad: clamp(18px, 1.9vw, 26px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   font-size: 13px;
   color: var(--sub);
 }
@@ -216,9 +280,40 @@ dl, dd, ul { margin: 0; padding: 0 }
 .channel-summary b { color: var(--ink); font-weight: 620; font-size: 15px }
 .track { grid-column: 1/-1; display: flex; height: 6px; background: #edf0f7; border-radius: 5px; overflow: hidden }
 .track i { background: var(--tone) }
+.retry-overview { display: flex; align-items: center; gap: 20px; margin-top: 16px; padding: 16px var(--pad) }
+.retry-title { display: flex; align-items: center; gap: 9px }
+.retry-title svg { color: #0e907c }
+.retry-title span { margin-left: 4px; font-size: 12px }
+.retry-overview .totals { flex: 1; border: 0; padding: 0 }
+.retry-overview .totals > div { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 2px 12px }
+.retry-overview dd { margin: 0 }
+.retry-overview [data-metric="retryDelivered"] { color: #07836d }
 .method { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; padding: 14px 2px 18px }
 .method svg { margin-top: 3px }
-.unresolved .section-title { padding: 19px var(--pad) }
+.task-list { order: 1; margin-bottom: 16px }
+.task-list .section-title { padding: 19px var(--pad) }
+.expired.priority { order: 0 }
+.expired-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 var(--pad);
+  border: 1px solid #ebe8ee;
+  border-radius: 10px;
+  background: #fcfafb;
+}
+.expired-group {
+  display: grid;
+  grid-template-columns: minmax(78px, .75fr) 2fr;
+  align-items: center;
+  padding: 14px clamp(14px, 1.6vw, 22px);
+  font-size: 12px;
+}
+.expired-group + .expired-group { border-left: 1px solid #ebe8ee }
+.expired-group h3 { margin: 0 0 5px; font-weight: 600; font-size: 14px; color: #7a4c61 }
+.expired-group dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; text-align: center }
+.expired-group strong { color: var(--ink); font-size: 17px; font-weight: 620 }
+.expiry-method { padding: 12px var(--pad) 14px; font-size: 12px }
+.expired-empty { border-top: 1px solid var(--line); padding: 18px var(--pad); text-align: center }
 .row-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) repeat(3, minmax(80px, 13%)) 108px;
@@ -229,17 +324,17 @@ dl, dd, ul { margin: 0; padding: 0 }
 }
 .columns { background: #f8f9fc; border-top: 1px solid #eef0f6; font-size: 12px; min-height: 42px }
 .columns :first-child { text-align: left }
-.unresolved-row { border-top: 1px solid #edf0f5; color: #45516a; min-height: 70px; position: relative; font-size: 14px }
-.unresolved-row:hover { background: #fafbff }
+.task-row { border-top: 1px solid #edf0f5; color: #45516a; min-height: 70px; position: relative; font-size: 14px }
+.task-row:hover { background: #fafbff }
 .task { display: flex; align-items: center; gap: 12px; text-align: left; min-width: 0 }
 .task > div { min-width: 0 }
 .task strong, .task small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .task strong { font-size: 14px; font-weight: 580; color: #26324a }
 .task small { color: #7e8ba2; font-size: 11px; margin-top: 4px }
-.unresolved-row > span small { display: none }
+.task-row > span small { display: none }
 .outstanding { color: var(--red); font-weight: 630 }
-.unresolved-row .text-btn { justify-self: end; min-height: 38px }
-.unresolved-row .text-btn::after { position: absolute; inset: 0; content: '' }
+.task-row .text-btn { justify-self: end; min-height: 38px }
+.task-row .text-btn::after { position: absolute; inset: 0; content: '' }
 .state { padding: 32px 16px 42px; text-align: center; border-top: 1px solid var(--line) }
 .state svg { color: #8c99b4 }
 .state .complete { color: #119d7d }
@@ -251,18 +346,25 @@ dl, dd, ul { margin: 0; padding: 0 }
   .channel-list { margin-top: 12px; gap: 7px }
   .channel-list button { padding: 10px 12px }
   .row-layout { grid-template-columns: minmax(0, 1fr) repeat(3, 72px) 96px; gap: 8px }
+  .retry-overview { display: block; margin-top: 14px }
+  .retry-title span { margin-left: auto }
+  .retry-overview .totals { margin-top: 14px }
+  .expired-summary { grid-template-columns: minmax(0, 1fr) }
+  .expired-group + .expired-group { border-left: 0; border-top: 1px solid #ebe8ee }
 }
 @media (max-width: 620px) {
   .delivery-insights { --pad: 15px }
   .summary, .comparison { padding-block: 12px 15px }
-  .section-title h2 { font-size: 16px }
-  .unresolved .section-title { padding-block: 16px }
+  .section-title h2, .retry-title h2 { font-size: 16px }
+  .task-list .section-title { padding-block: 16px }
+  .retry-overview .totals > div { display: block }
+  .retry-overview dd { margin-top: 4px }
   .columns { display: none }
-  .unresolved-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 6px; padding-block: 13px }
+  .task-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 6px; padding-block: 13px }
   .task { grid-column: 1/3; gap: 8px }
-  .unresolved-row .text-btn { grid-column: 3; grid-row: 1; font-size: 12px }
-  .unresolved-row > span { display: flex; flex-direction: column; align-items: center; gap: 4px }
-  .unresolved-row > span small { display: block; font-size: 11px; color: var(--sub); font-weight: 400 }
+  .task-row .text-btn { grid-column: 3; grid-row: 1; font-size: 12px }
+  .task-row > span { display: flex; flex-direction: column; align-items: center; gap: 4px }
+  .task-row > span small { display: block; font-size: 11px; color: var(--sub); font-weight: 400 }
   .method { padding-block: 11px 14px }
 }
 @media (max-width: 440px) {
