@@ -117,6 +117,10 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
   .tabs { gap: 16px }
   .tabs button { font-size: 13px }
 }
+@media (max-width: 360px) {
+  .panel-foot .edit-task svg { display: none }
+  .panel-foot .btn { padding: 0 9px }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important }
 }

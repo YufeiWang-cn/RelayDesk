@@ -36,13 +36,16 @@ export interface Task {
   receipts: { recipient: string, status: ReceiptStatus }[]
   events: { action: string, at: string, note: string }[]
 }
+export function canEditDraft(task: Task) {
+  return task.status === 'DRAFT' && !task.sourceTaskId
+}
 export const actionLabels = {
   SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',
   DISPATCH: '模拟发送', REJECT: '驳回', CANCEL: '取消任务',
 }
 export type Action = keyof typeof actionLabels
 export const eventLabels: Record<string, string> = {
-  CREATE: '创建草稿', ...actionLabels, REJECT: '已驳回', DISPATCH: '完成模拟发送', CANCEL: '已取消任务',
+  CREATE: '创建草稿', EDIT: '编辑草稿', ...actionLabels, REJECT: '已驳回', DISPATCH: '完成模拟发送', CANCEL: '已取消任务',
 }
 
 const two = (n: number) => String(n).padStart(2, '0')

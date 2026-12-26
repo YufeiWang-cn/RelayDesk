@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api")
 class TaskApi {
     record CreateTask(String title, String templateId, List<String> recipients) {}
+    record EditTask(String title, String templateId, List<String> recipients, Long version) {}
     record ChangeTask(Action action, Long version, String note) {}
     record RetryTask(Long version) {}
 
@@ -56,6 +57,18 @@ class TaskApi {
             return store.insert(key, body, task);
         });
         return saved(result);
+    }
+
+    @PostMapping("/tasks/{id}/edit")
+    Task edit(@PathVariable String id, @RequestBody EditTask request) {
+        requireVersion(request.version());
+        Task current = store.get(id);
+        // A saved draft can outlive its entry in the template catalog.
+        Template template = current.templateId().equals(request.templateId())
+                ? new Template(current.templateId(), current.templateId(), current.channel(), current.content())
+                : TemplateCatalog.require(request.templateId());
+        Task next = current.edit(request.version(), request.title(), template, request.recipients(), clock.instant());
+        return next == current ? current : store.replace(next, request.version());
     }
 
     @PostMapping("/tasks/{id}/retry-draft")

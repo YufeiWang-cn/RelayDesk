@@ -28,18 +28,28 @@ public record Task(
                 || version < 1 || createdAt == null || updatedAt == null) {
             throw new IllegalArgumentException("任务信息不完整");
         }
-        title = title == null ? "" : title.strip();
+        title = normalizeTitle(title);
+        receipts = snapshot(receipts);
+        events = snapshot(events);
+    }
+
+    private static String normalizeTitle(String input) {
+        String title = input == null ? "" : input.strip();
         if (title.isEmpty() || title.codePointCount(0, title.length()) > 60) {
             throw new IllegalArgumentException("任务标题须为 1 至 60 个字符");
         }
-        receipts = snapshot(receipts);
-        events = snapshot(events);
+        return title;
     }
 
     public static Task create(String id, String title, Template template, List<String> recipients, Instant now) {
         if (template == null) {
             throw new IllegalArgumentException("请选择模板");
         }
+        return new Task(id, title, template.id(), template.channel(), template.content(),
+                Status.DRAFT, 1, now, now, prepare(recipients), List.of(new Event(Action.CREATE, now, "")), null);
+    }
+
+    private static List<Receipt> prepare(List<String> recipients) {
         if (recipients == null || recipients.isEmpty() || recipients.size() > MAX_RECIPIENTS) {
             throw new IllegalArgumentException("收件人须为 1 至 100 项");
         }
@@ -49,8 +59,32 @@ public record Task(
         if (receipts.stream().noneMatch(r -> r.status() == ReceiptStatus.WAITING)) {
             throw new IllegalArgumentException("全部收件人均被拦截");
         }
-        return new Task(id, title, template.id(), template.channel(), template.content(),
-                Status.DRAFT, 1, now, now, receipts, List.of(new Event(Action.CREATE, now, "")), null);
+        return receipts;
+    }
+
+    public Task edit(long expectedVersion, String newTitle, Template template,
+                     List<String> recipients, Instant now) {
+        requireVersion(expectedVersion);
+        if (status != Status.DRAFT || sourceTaskId != null) {
+            throw new IllegalStateException("仅未提交的普通草稿可以编辑");
+        }
+        if (template == null) {
+            throw new IllegalArgumentException("请选择模板");
+        }
+        String normalized = normalizeTitle(newTitle);
+        List<Receipt> nextReceipts = prepare(recipients);
+        boolean templateChanged = !templateId.equals(template.id());
+        List<String> changes = new ArrayList<>();
+        if (!title.equals(normalized)) changes.add("任务名称");
+        if (templateChanged) changes.add("消息模板");
+        if (!receipts.equals(nextReceipts)) changes.add("收件人");
+        if (changes.isEmpty()) return this;
+
+        // A title or recipient edit must not silently refresh a template snapshot.
+        Event edit = new Event(Action.EDIT, now, "已修改" + String.join("、", changes));
+        return new Task(id, normalized, template.id(), templateChanged ? template.channel() : channel,
+                templateChanged ? template.content() : content, status, version + 1,
+                createdAt, now, nextReceipts, append(edit), null);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
@@ -88,14 +122,18 @@ public record Task(
 
         Status nextStatus = status.after(action);
         Event event = new Event(action, now, note);
-        List<Event> history = new ArrayList<>(events);
-        history.add(event);
         List<Receipt> nextReceipts = action == Action.DISPATCH
                 ? receipts.stream().map(r -> r.dispatch(sourceTaskId != null)).toList()
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
-                createdAt, now, nextReceipts, history, sourceTaskId);
+                createdAt, now, nextReceipts, append(event), sourceTaskId);
+    }
+
+    private List<Event> append(Event event) {
+        List<Event> history = new ArrayList<>(events);
+        history.add(event);
+        return history;
     }
 
     private static <T> List<T> snapshot(List<T> values) {

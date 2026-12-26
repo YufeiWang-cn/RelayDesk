@@ -65,7 +65,7 @@ class TaskTest {
     private static void checkTransitions(Task before, Map<Action, Status> allowed) {
         for (Action action : Action.values()) {
             String transition = before.status() + " / " + action;
-            if (action == CREATE) {
+            if (action == CREATE || action == EDIT) {
                 assertThrows(IllegalArgumentException.class, () -> advance(before, action), transition);
             } else if (!allowed.containsKey(action)) {
                 assertThrows(IllegalStateException.class, () -> advance(before, action), transition);
@@ -83,6 +83,34 @@ class TaskTest {
                 }
             }
         }
+    }
+
+    @Test
+    void editingTitleDoesNotRefreshTheStoredTemplateOrChangeTheOriginal() {
+        Task original = draft();
+        Template renamed = new Template(TEMPLATE.id(), "新版", Channel.EMAIL, "新正文");
+        Instant saved = START.plusSeconds(5);
+        Task edited = original.edit(1, " 更新的标题 ", renamed, TARGETS, saved);
+        assertEquals("更新的标题", edited.title());
+        assertEquals("模拟任务", original.title());
+        assertEquals(TEMPLATE.channel(), edited.channel());
+        assertEquals(TEMPLATE.content(), edited.content());
+        assertEquals(List.of(original.events().get(0), new Event(EDIT, saved, "已修改任务名称")), edited.events());
+        assertEquals(saved, edited.updatedAt());
+        assertSame(edited, edited.edit(2, edited.title(), renamed, TARGETS, saved.plusSeconds(5)));
+        assertThrows(IllegalStateException.class, () -> edited.edit(1, edited.title(), renamed, TARGETS, saved));
+    }
+
+    @Test
+    void editsEnforceDraftAndRecipientRulesEvenWhenTheTitleIsUnchanged() {
+        Task original = draft();
+        assertThrows(IllegalArgumentException.class,
+                () -> original.edit(1, original.title(), TEMPLATE, List.of("demo-099"), START));
+        assertThrows(IllegalArgumentException.class,
+                () -> original.edit(1, original.title(), TEMPLATE, List.of("demo-000"), START));
+        Task cancelled = advance(original, CANCEL);
+        assertThrows(IllegalStateException.class,
+                () -> cancelled.edit(cancelled.version(), "新的标题", TEMPLATE, TARGETS, START));
     }
 
     @Test

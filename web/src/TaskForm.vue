@@ -1,17 +1,34 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CircleAlert, FilePlus2, RefreshCw } from '@lucide/vue'
+import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
-import { ApiError, channels, request, type Channel, type Task, type Template } from './relay'
+import { ApiError, canEditDraft, channels, request, type Channel, type Task, type Template } from './relay'
 
-const props = defineProps<{ templates: Template[], initialId: string, initialChannel: Channel | 'ALL' }>()
-const emit = defineEmits<{ created: [task: Task], close: [], conflict: [] }>()
-const title = ref('')
+const props = defineProps<{
+  templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
+  draft?: Task, loading: boolean, loadError: string
+}>()
+const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [] }>()
+// Keep the opening version and template snapshot even when a conflict refreshes the list.
+const original = props.draft
+const title = ref(original?.title ?? '')
 const titleCount = computed(() => Array.from(title.value.trim()).length)
-const templateId = ref(props.initialId || props.templates.find(t => t.channel === props.initialChannel)?.id || props.templates[0]?.id || '')
-const selected = computed(() => props.templates.find(t => t.id === templateId.value))
-const recipients = ref('')
+const templateId = ref(original?.templateId || props.initialId || props.templates.find(t => t.channel === props.initialChannel)?.id || props.templates[0]?.id || '')
+const choices = computed(() => {
+  if (!original) return props.templates
+  const items = [...props.templates]
+  const index = items.findIndex(t => t.id === original.templateId)
+  const snapshot = {
+    id: original.templateId, name: items[index]?.name || original.templateId,
+    channel: original.channel, content: original.content,
+  }
+  if (index < 0) items.unshift(snapshot)
+  else items[index] = snapshot
+  return items
+})
+const selected = computed(() => choices.value.find(t => t.id === templateId.value))
+const recipients = ref(original?.receipts.map(r => r.recipient).join(', ') ?? '')
 const entries = computed(() => recipients.value.split(/[\s,，、;；]+/).filter(Boolean))
 const invalid = computed(() => entries.value.filter(r => !/^demo-(?!000)\d{3}$/.test(r)))
 const unique = computed(() => new Set(entries.value).size)
@@ -23,11 +40,12 @@ const problem = computed(() => {
   return ''
 })
 const busy = ref(false)
+const stale = ref(false)
 const error = ref('')
 let previousPayload = ''
 let key = ''
-async function create() {
-  if (busy.value) return
+async function submit() {
+  if (busy.value || stale.value || (original && !canEditDraft(original))) return
   error.value = ''
   if (!title.value.trim()) { error.value = '请填写任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
@@ -37,6 +55,13 @@ async function create() {
   busy.value = true
   const body = { title: title.value.trim(), templateId: templateId.value, recipients: entries.value }
   try {
+    if (original) {
+      const task = await request<Task>('tasks/' + encodeURIComponent(original.id) + '/edit', {
+        ...body, version: original.version,
+      })
+      emit('edited', task)
+      return
+    }
     const payload = JSON.stringify(body)
     if (previousPayload !== payload) {
       key = crypto.randomUUID()
@@ -47,6 +72,10 @@ async function create() {
   } catch (e) {
     error.value = (e as Error).message
     if (e instanceof ApiError && e.status === 409) {
+      if (original) {
+        stale.value = true
+        error.value += ' 本次输入已保留在表单中，请返回核对最新任务后再编辑。'
+      }
       previousPayload = ''
       emit('conflict')
     }
@@ -55,14 +84,14 @@ async function create() {
 </script>
 
 <template>
-  <Panel title="新建任务" :busy="busy" @close="emit('close')">
-    <form id="new-task" @submit.prevent="create">
+  <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || (stale && loading)" @close="emit('close')">
+    <form id="new-task" @submit.prevent="submit">
       <fieldset :disabled="busy">
         <label for="title">任务名称 <small>{{ titleCount }} / 60</small></label>
         <input id="title" v-model="title" placeholder="输入便于识别的名称" required autofocus/>
         <label for="template">消息模板</label>
         <select id="template" v-model="templateId" required>
-          <option v-for="item in templates" :key="item.id" :value="item.id">{{ channels[item.channel].name }} · {{ item.name }}</option>
+          <option v-for="item in choices" :key="item.id" :value="item.id">{{ channels[item.channel].name }} · {{ item.name }}</option>
         </select>
         <div class="preview" v-if="selected">
           <div class="line"><ChannelIcon :channel="selected.channel"/>{{ channels[selected.channel].name }}预览</div>
@@ -81,9 +110,16 @@ async function create() {
     </form>
     <template #footer>
       <div v-if="error" class="notice error" role="alert"><CircleAlert/>{{ error }}</div>
-      <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button>
-      <button type="submit" form="new-task" class="btn primary" :disabled="busy || !!problem">
-        <RefreshCw v-if="busy" class="spin"/><FilePlus2 v-else/>创建草稿
+      <template v-if="stale && loadError">
+        <div class="notice error" role="alert"><CircleAlert/>{{ loadError }}</div>
+        <button type="button" class="btn" :disabled="loading" @click="emit('conflict')">重试刷新</button>
+      </template>
+      <button v-else type="button" class="btn" :disabled="busy || (stale && loading)" @click="emit('close')">
+        {{ stale ? '返回核对最新任务' : '取消' }}
+      </button>
+      <button type="submit" form="new-task" class="btn primary" :disabled="busy || stale || !!problem">
+        <RefreshCw v-if="busy" class="spin"/><Save v-else-if="original"/><FilePlus2 v-else/>
+        {{ original ? '保存修改' : '创建草稿' }}
       </button>
     </template>
   </Panel>

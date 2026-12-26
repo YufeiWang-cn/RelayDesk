@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight, CircleAlert, CircleCheck, RefreshCw, RotateCcw } from '@lucide/vue'
+import { ArrowRight, CircleAlert, CircleCheck, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
 import {
-  actionLabels, ApiError, channels, eventLabels, localTime, receiptLabels, request, stages,
+  actionLabels, ApiError, canEditDraft, channels, eventLabels, localTime, receiptLabels, request, stages,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
 const props = defineProps<{
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
 }>()
-const emit = defineEmits<{ changed: [task: Task], created: [task: Task], open: [id: string], close: [], conflict: [] }>()
+const emit = defineEmits<{ changed: [task: Task], created: [task: Task], open: [id: string], edit: [], close: [], conflict: [] }>()
 type Operation = Action | 'RETRY_DRAFT'
 const nextStep: Partial<Record<Stage, Action>> = {
   DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH',
@@ -153,6 +153,9 @@ async function run(action: Operation) {
       </template>
       <template v-else-if="primary && !stale">
         <button class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
+        <button v-if="canEditDraft(task)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
+          <Pencil/>编辑草稿
+        </button>
         <button v-if="canReject" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
         <button class="btn primary" :disabled="busy || loading" @click="primary === 'DISPATCH' ? promptFor(primary) : run(primary)">
           <RefreshCw v-if="busy" class="spin"/>{{ actionLabels[primary] }}

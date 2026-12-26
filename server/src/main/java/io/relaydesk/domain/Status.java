@@ -6,6 +6,7 @@ public enum Status {
     Status after(Action action) {
         return switch (action) {
             case CREATE -> throw new IllegalArgumentException("创建操作仅可用于新建任务");
+            case EDIT -> throw new IllegalArgumentException("编辑草稿需使用独立的编辑接口");
             case SUBMIT -> moveIf(this == DRAFT, PENDING);
             case APPROVE -> moveIf(this == PENDING, REVIEW);
             case CONFIRM -> moveIf(this == REVIEW, APPROVED);

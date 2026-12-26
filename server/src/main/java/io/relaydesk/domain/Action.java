@@ -1,5 +1,5 @@
 package io.relaydesk.domain;
 
 public enum Action {
-    CREATE, SUBMIT, APPROVE, CONFIRM, REJECT, DISPATCH, CANCEL
+    CREATE, EDIT, SUBMIT, APPROVE, CONFIRM, REJECT, DISPATCH, CANCEL
 }

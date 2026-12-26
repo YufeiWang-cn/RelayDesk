@@ -6,7 +6,7 @@ import {
 } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
-import NewTask from './NewTask.vue'
+import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
 import { channelIds, channels, localTime, request, stages, type Channel, type Stage, type Task, type Template } from './relay'
 
@@ -16,7 +16,7 @@ const tasks = ref<Task[]>([])
 const templates = ref<Template[]>([])
 const page = ref<Page>('tasks')
 const showMenu = ref(false)
-const modal = ref<'new' | 'details' | 'help' | null>(null)
+const modal = ref<'new' | 'edit' | 'details' | 'help' | null>(null)
 const taskId = ref('')
 const templateId = ref('')
 const detail = computed(() => tasks.value.find(t => t.id === taskId.value))
@@ -92,6 +92,18 @@ function openTask(id: string) {
 function newTask(id = '') {
   templateId.value = id
   modal.value = 'new'
+}
+function closeForm() {
+  if (modal.value === 'edit' && detail.value) {
+    openTask(detail.value.id)
+    return
+  }
+  if (modal.value === 'edit') error.value = '找不到该任务，列表已更新。'
+  modal.value = null
+}
+function edited(task: Task) {
+  save(task)
+  openTask(task.id)
 }
 function save(task: Task, created = false) {
   ++reloadId
@@ -229,11 +241,12 @@ onMounted(load)
         </section>
       </div>
     </main>
-    <NewTask v-if="modal === 'new'" :templates="templates" :initial-id="templateId" :initial-channel="channel"
-      @close="modal = null" @created="save($event, true)" @conflict="load"/>
+    <TaskForm v-if="modal === 'new' || modal === 'edit'" :templates="templates" :initial-id="templateId"
+      :initial-channel="channel" :draft="modal === 'edit' ? detail : undefined" :loading="loading" :load-error="error"
+      @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
     <TaskDetails v-if="modal === 'details' && detail" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
-      @close="modal = null" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
+      @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
         <h3>从草稿到回执</h3>

@@ -3,6 +3,7 @@ package io.relaydesk;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Channel;
 import io.relaydesk.domain.Event;
 import io.relaydesk.domain.Receipt;
 import io.relaydesk.domain.Task;
@@ -41,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class TaskApiTest {
     private static final String TASKS = "/api/tasks";
+    private static final String EDIT = TASKS + "/{id}/edit";
     private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
@@ -144,6 +146,63 @@ class TaskApiTest {
     }
 
     @Test
+    void editingRefreshesTheDraftSnapshotAndNormalizedNoOpPreservesIt() throws Exception {
+        Callable<ResultActions> original = () -> create("edit-draft", "提醒", "arrival", ONE);
+        Task draft = read(original.call(), 201, Task.class);
+        Template weekly = Arrays.stream(read(mvc.perform(get("/api/templates")), 200, Template[].class))
+                .filter(t -> t.id().equals("weekly")).findFirst().orElseThrow();
+        Task edited = read(edit(draft, "  周报  ", "weekly", List.of("demo-007", "demo-013")), 200, Task.class);
+        assertThat(edited.id()).isEqualTo(draft.id());
+        assertThat(edited.createdAt()).isEqualTo(draft.createdAt());
+        assertThat(edited.status()).isEqualTo(DRAFT);
+        assertThat(edited.version()).isEqualTo(draft.version() + 1);
+        assertThat(edited.events()).extracting(Event::action).containsExactly(Action.CREATE, Action.EDIT);
+        assertThat(edited.title()).isEqualTo("周报");
+        assertThat(edited.templateId()).isEqualTo("weekly");
+        assertThat(edited.channel()).isEqualTo(Channel.EMAIL);
+        assertThat(edited.content()).isEqualTo(weekly.content());
+        assertThat(edited.receipts()).containsExactly(new Receipt("demo-007", WAITING), new Receipt("demo-013", BLOCKED));
+
+        var same = edit(edited, " 周报 ", "weekly", List.of(" demo-007 ", "demo-013", "demo-007"));
+        assertThat(read(same, 200, Task.class)).isEqualTo(edited);
+        error(edit(draft, "旧版本覆盖", "arrival", ONE), 409);
+        assertThat(read(original.call(), 200, Task.class)).isEqualTo(edited);
+        assertThat(detail(draft.id())).isEqualTo(edited);
+    }
+
+    @Test
+    void invalidEditsAndChangesToSubmittedOrRetryDraftsAreRejected() throws Exception {
+        Task draft = read(create("edit-invalid", "提醒", "arrival", List.of("demo-010")), 201, Task.class);
+        error(edit(draft, "修改", "weekly", List.of("demo-000")), 400);
+        error(send(post(EDIT, draft.id()), Map.of("title", "修改", "templateId", "weekly",
+                "recipients", ONE, "version", draft.version(), "status", "APPROVED")), 400);
+        assertThat(detail(draft.id())).isEqualTo(draft);
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        error(edit(pending, "修改", "weekly", ONE), 409);
+        assertThat(detail(pending.id())).isEqualTo(pending);
+
+        Task source = complete(read(create("edit-retry", "通知", "arrival", List.of("demo-010")), 201, Task.class));
+        Task retryDraft = read(retry(source), 201, Task.class);
+        error(edit(retryDraft, "修改", "weekly", ONE), 409);
+        assertThat(detail(retryDraft.id())).isEqualTo(retryDraft);
+    }
+
+    @Test
+    void concurrentEditAndSubmissionCommitExactlyOneChange() throws Exception {
+        Task draft = read(create("edit-submit", "提醒", "arrival", ONE), 201, Task.class);
+        var responses = race(() -> edit(draft, "周报", "weekly", ONE), () -> act(draft, "SUBMIT", ""));
+        Task winner = read(responses.get(0), 200, Task.class);
+        error(responses.get(1), 409);
+        assertThat(winner.version()).isEqualTo(2);
+        assertThat(winner.status()).isIn(DRAFT, PENDING);
+        boolean edited = winner.status() == DRAFT;
+        assertThat(winner.title()).isEqualTo(edited ? "周报" : draft.title());
+        assertThat(winner.templateId()).isEqualTo(edited ? "weekly" : draft.templateId());
+        assertThat(winner.events()).extracting(Event::action).containsExactly(Action.CREATE, edited ? Action.EDIT : Action.SUBMIT);
+        assertThat(detail(draft.id())).isEqualTo(winner);
+    }
+
+    @Test
     void preRetrySnapshotsStillLoadAsOriginalTasks() throws Exception {
         Task source = read(create("old-snapshot", "提醒", "arrival", ONE), 201, Task.class);
         ObjectNode old = json.valueToTree(source);
@@ -189,6 +248,11 @@ class TaskApiTest {
         error(retry(delivered), 409);
         assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
                 .noneMatch(t -> failed.id().equals(t.sourceTaskId()) || delivered.id().equals(t.sourceTaskId()));
+    }
+
+    private ResultActions edit(Task task, String title, String template, List<String> recipients) throws Exception {
+        return send(post(EDIT, task.id()), Map.of("title", title, "templateId", template,
+                "recipients", recipients, "version", task.version()));
     }
 
     private ResultActions retry(Task source) throws Exception {
