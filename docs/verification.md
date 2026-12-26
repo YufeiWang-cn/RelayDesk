@@ -1,0 +1,65 @@
+# 回归验证手册
+
+[选择测试](#选择测试) · [草稿与分组](#草稿与分组) · [审核与修订](#审核与修订) · [排期与恢复](#排期与恢复) · [重试与回执](#重试与回执)
+
+## 选择测试
+
+先按 [README 的测试与开发](../README.md#测试与开发) 准备环境。浏览器测试使用已打包的 JAR，改动前端或后端后请重新打包。在仓库根目录可以单独运行以下用例。
+
+```sh
+# 检查请求体连写两个 JSON 对象时，第一条操作也不会执行
+mvn -f server/pom.xml "-Dtest=TaskApiTest#multipleJsonRootsCannotExecuteEvenTheFirstAction" test
+
+# 走完五人首发、失败重试和回执导出
+npm --prefix web run test:e2e -- walkthrough.spec.ts
+```
+
+[五人演练](../web/e2e/walkthrough.spec.ts) 使用本地服务，按演练前后的差值核对短信统计。首发应增加 4 次尝试、3 次送达、1 次失败，另有 1 位被拦截。重试后应增加 1 次恢复，首发失败 CSV 的内容应逐字节保持不变。
+
+| 验证方式 | 可以核对什么 |
+| --- | --- |
+| [Playwright 与本地服务](../web/playwright.config.ts) | Playwright 启动端口 `18479` 的应用，使用内存 H2。浏览器通过 HTTP 操作本地服务，各渠道均模拟投递。 |
+| 浏览器路由与时钟 | 丢包用例可先用 `route.fetch()` 完成服务端写入，再中断响应。`route.fulfill()` 也可直接提供预设快照。`page.clock` 只推进页面时间，服务端时钟独立运行。 |
+| Java 测试 | MockMvc 在进程内调用 Spring 接口。领域测试传入指定时刻，恢复测试使用独立的临时 H2 文件和可控的 Java 时钟。 |
+
+## 草稿与分组
+
+| 场景 | 预期结果 | 验证入口 |
+| --- | --- | --- |
+| 创建成功后丢失响应 | 原身份和原内容重试沿用同一请求标识，服务返回 `200`，列表中只有一份草稿。换内容复用标识返回 `409`。 | [创建丢包](../web/e2e/retry.spec.ts) · [任务接口](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 修改名单后丢失响应，刷新也失败 | 保留输入，重开详情仍显示「待核对」。核实新名单后才可送审，历史中只增加一次编辑。 | [编辑中断](../web/e2e/draftSafety.spec.ts) |
+| 标题或分组名只有零宽字符或空白占位符 | 表单拦截不可见名称。直接提交不可见名称、数字或布尔值返回 `400`。带有 emoji 的正常名称可保存。 | [表单校验](../web/e2e/draftSafety.spec.ts) · [任务接口](../server/src/test/java/io/relaydesk/TaskApiTest.java) · [分组接口](../server/src/test/java/io/relaydesk/GroupApiTest.java) |
+| 另一页面更新或删除分组 | 加入名单前重新核对成员。版本冲突、读取失败或合并超限时保留当前输入，已保存任务的名单不变。 | [分组合并](../web/e2e/groups.spec.ts) · [分组快照](../server/src/test/java/io/relaydesk/GroupApiTest.java) |
+
+## 审核与修订
+
+| 场景 | 预期结果 | 验证入口 |
+| --- | --- | --- |
+| 同一待初审版本同时收到通过和驳回 | 一个请求返回 `200`，另一个返回 `409`。版本从 2 变为 3，历史只增加一条决定。 | [并发审核](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 同一请求体连写提交和取消 | 返回 `400`，草稿的状态、版本和事件均保持原样。 | [请求校验](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 创建人自审，或管理员初审后继续复核 | 通过和驳回都受身份限制，越权请求返回 `403`。 | [身份切换](../web/e2e/permissions.spec.ts) · [审核权限规则](../server/src/main/java/io/relaydesk/domain/Actor.java) |
+| 连点、重复触摸或按住回车 | 下一步仍须单独确认，初审不会连带完成复核或发送。 | [输入操作](../web/e2e/review.spec.ts) |
+| 只改 `RD-1002` 修订稿的标题 | 沿用调研模板且未补日期时，送审返回 `409`。补齐日期后新稿使用 V2，原件保留 V1 正文和驳回意见。 | [日期模板](../server/src/test/java/io/relaydesk/DateTemplateApiTest.java) · [修订示例](api.md#7-根据驳回意见创建修订版) |
+| 新旧名单人数相同但成员或顺序变化 | 两级审核都可查看新增、移除的完整编号和共同成员的顺序变化。 | [修订对比](../web/e2e/variables.spec.ts) |
+
+## 排期与恢复
+
+| 场景 | 预期结果 | 验证入口 |
+| --- | --- | --- |
+| 详情停在「待发送」筛选，等待本地服务到期投递 | 排期期间不能手动发送。只出现一次 `SYSTEM` 投递事件，时间不早于计划时间。页面切回全部回执并启用下载。 | [实际定时投递](../web/e2e/schedule.spec.ts) |
+| 设置排期或撤销时丢失响应 | 先读回任务核对。模拟撤销中断时，旧版本、缺少回执或回执与终态不符的响应都不能解除「待核对」。 | [排期核对](../web/e2e/uncertain.spec.ts) |
+| 确认页跨过 UTC 零点，或服务错过投递窗口 | 模拟页面跨日后确认按钮停用。服务端优先检查正文日期，仍有效时才按最大延迟决定投递、过期或等待人工确认。 | [浏览器时钟与时区](../web/e2e/policy.spec.ts) · [领域边界](../server/src/test/java/io/relaydesk/domain/TaskTest.java) |
+| 重启时存在历史任务或已撤销的排期 | 恢复缺失的日期索引，已取消和已撤销的排期不再触发。同一批次跨过零点时按每条任务的处理时间判断。 | [调度恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
+| 数据库异常停止或重复初始化样例 | 重开文件库后能读回已保存的草稿和送审结果，原标识重放返回最新快照。再次初始化样例保留已有审核决定。 | [文件恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) · [样例初始化](../server/src/test/java/io/relaydesk/DemoTasksTest.java) |
+
+文件恢复测试对临时库执行 `SHUTDOWN IMMEDIATELY` 后重新连接。覆盖范围限于 H2 异常停止与重开，未模拟强制终止应用进程、断电或硬件故障。
+
+## 重试与回执
+
+| 场景 | 预期结果 | 验证入口 |
+| --- | --- | --- |
+| 失败项重试后回看首发 | 仅原任务的失败项进入新草稿，重新审核。两份任务各自保留正文、回执和事件。 | [重试与历史](../web/e2e/desk.spec.ts) · [任务模型](../server/src/main/java/io/relaydesk/domain/Task.java) |
+| 并发重新申请或响应丢失 | 同一来源、类型和代次只生成一份草稿。重放返回直接下一次申请的最新快照。 | [申请历史与丢包](../web/e2e/reapply.spec.ts) · [并发申请](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 同一编号在多个任务中失败 | 按原任务、通道和收件人匹配恢复记录。拦截和重试不增加首发尝试数。 | [筛选本地服务返回的任务](../web/e2e/insights.spec.ts) · [预设回执组合](../web/e2e/outcomes.spec.ts) |
+| 下载过程中切换筛选，或收到 HTML 错误页 | 文件仍按点击时的筛选生成。错误页不会保存为 CSV，可重新下载。 | [下载测试](../web/e2e/export.spec.ts) |
+| 首发或重试过期 | 未投递和拦截单独统计。过期 CSV 使用过期记录时间，只有重试行填写来源编号。 | [预设任务和下载响应](../web/e2e/outcomes.spec.ts) · [服务端 CSV 字节校验](../server/src/test/java/io/relaydesk/TaskApiTest.java) |

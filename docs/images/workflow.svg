@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="542" viewBox="0 0 1140 542" role="img" aria-labelledby="title description">
+  <title id="title">RelayDesk 群发任务流程</title>
+  <desc id="description">草稿通过初审和复核后由创建人选择立即或定时投递。审核可驳回，已完成的首发可从失败项创建重试草稿。修订和重试都需要新的审批。下方列出取消、暂挂和过期条件。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M1 1L7 4 1 7" fill="none" stroke="#6565cf" stroke-width="1.5" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #202b49; text-anchor: middle; font-size: 17px }
+      .name { font-weight: 700; font-size: 22px }
+      .code { font: 16px Consolas,monospace; fill: #64708a; letter-spacing: 1px }
+      .action { fill: #4a4b9d; font-size: 16px }
+      .route { fill: none; stroke: #6565cf; stroke-width: 2.2; marker-end: url(#arrow); stroke-linejoin: round }
+      .new { stroke-dasharray: 6 6 }
+      .rule text { text-anchor: start; fill: #48566f }
+      .rule .name { fill: #202b49; font-size: 20px }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1138" height="540" rx="20" fill="#f7f8ff" stroke="#e0e4f2"/>
+  <!-- Dashed routes create independent tasks. -->
+  <path class="route new" d="M1026 97V53Q1026 39 1012 39H128Q114 39 114 53V91"/>
+  <rect x="387" y="20" width="366" height="38" rx="19" fill="#eaeaff"/>
+  <text class="action" x="570" y="45">仅重试首发失败项 · 创建新草稿并重新审核</text>
+
+  <g fill="#fff" stroke="#cdd3e9" stroke-width="1.5">
+    <rect x="32" y="97" width="164" height="82" rx="14"/>
+    <rect x="260" y="97" width="164" height="82" rx="14"/>
+    <rect x="488" y="97" width="164" height="82" rx="14"/>
+    <rect x="716" y="97" width="164" height="82" rx="14" fill="#ebebff" stroke="#9592f0"/>
+    <rect x="944" y="97" width="164" height="82" rx="14" fill="#e0f9f1" stroke="#73cbb4"/>
+  </g>
+  <g class="route">
+    <path d="M201 138H253"/>
+    <path d="M429 138H481"/>
+    <path d="M657 138H709"/>
+    <path d="M885 138H937"/>
+  </g>
+  <text class="action" x="228" y="124">提交</text>
+  <text class="action" x="456" y="124">通过</text>
+  <text class="action" x="684" y="124">通过</text>
+  <text class="action" x="912" y="124">手动</text>
+  <text class="name" x="114" y="132">草稿</text>
+  <text class="code" x="114" y="160">DRAFT</text>
+  <text class="name" x="342" y="132">待初审</text>
+  <text class="code" x="342" y="160">PENDING</text>
+  <text class="name" x="570" y="132">待复核</text>
+  <text class="code" x="570" y="160">REVIEW</text>
+  <text class="name" x="798" y="132" style="fill:#4443bc">待发送</text>
+  <text class="code" x="798" y="160">APPROVED</text>
+  <text class="name" x="1026" y="132" style="fill:#08735e">已完成</text>
+  <text class="code" x="1026" y="160">COMPLETED</text>
+
+  <!-- Either review can reject. A revision leaves the rejected record untouched. -->
+  <path class="route" d="M342 181V278"/>
+  <path d="M570 180V220Q570 232 558 232H342" fill="none" stroke="#6565cf" stroke-width="2.2"/>
+  <circle cx="342" cy="232" r="4" fill="#6565cf"/>
+  <text class="action" x="456" y="221">填写驳回意见</text>
+  <rect x="260" y="284" width="164" height="82" rx="14" fill="#ffebee" stroke="#eca9af" stroke-width="1.5"/>
+  <text class="name" x="342" y="319" style="fill:#a43950">已驳回</text>
+  <text class="code" x="342" y="347">REJECTED</text>
+  <path class="route new" d="M259 325H128Q114 325 114 311V185"/>
+  <text class="action" x="187" y="312">修订或重新申请</text>
+
+  <path class="route" d="M755 181V278"/>
+  <path class="route" d="M841 282V185"/>
+  <text class="action" x="709" y="240">定时发送</text>
+  <text class="action" x="886" y="240">撤销定时</text>
+  <rect x="716" y="284" width="164" height="82" rx="14" fill="#fff" stroke="#cdd3e9" stroke-width="1.5"/>
+  <text class="name" x="798" y="319">已排期</text>
+  <text class="code" x="798" y="347">SCHEDULED</text>
+  <path class="route" d="M881 325H1012Q1026 325 1026 311V185"/>
+  <text class="action" x="953" y="312">到期自动投递</text>
+
+  <rect x="20" y="399" width="1100" height="125" rx="14" fill="#fff" stroke="#e0e4f2"/>
+  <path d="M365 419V504M744 419V504" stroke="#e0e4f2" stroke-width="1.5"/>
+  <g class="rule">
+    <circle cx="50" cy="432" r="6" fill="#8290b0"/>
+    <text class="name" x="67" y="439">已取消</text>
+    <text x="44" y="473">创建人或管理员可取消非终态任务。</text>
+    <text x="44" y="500">取消后停止投递，保留原记录。</text>
+    <circle cx="396" cy="432" r="6" fill="#dc8b24"/>
+    <text class="name" x="413" y="439">待人工确认</text>
+    <text x="390" y="473">超出允许延迟且策略为 HOLD 时暂挂。</text>
+    <text x="390" y="500">由任务创建人确认后回到待发送。</text>
+    <circle cx="775" cy="432" r="6" fill="#d6536e"/>
+    <text class="name" x="792" y="439">已过期</text>
+    <text x="769" y="473">送审后正文过期，或超时触发 EXPIRE。</text>
+    <text x="769" y="500">停止投递，未投递项可单独导出。</text>
+  </g>
+</svg>

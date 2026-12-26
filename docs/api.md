@@ -1,6 +1,10 @@
 # 一条任务的完整生命周期
 
+[项目首页](../README.md) · [操作手册](guide.md) · [回归验证](verification.md)
+
 服务默认监听 `http://127.0.0.1:8080`。示例使用 Bash 和 curl。服务生成任务编号和操作时间，返回的时间统一为 UTC。定时发送时由客户端提供带时区偏移的计划时间。
+
+请在同一个 UTF-8 终端中按节运行，Windows 可使用 Git Bash。含中文的请求通过标准输入传给 curl，避免命令行参数被转换为本地代码页。复制多行请求时，结束标记 `JSON` 要单独占一行并顶格书写。
 
 ## 演示身份与事件记录
 
@@ -28,7 +32,9 @@ curl -i "$base/tasks" \
   -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: demo-arrival-1' \
-  -d '{"title":"周末到站提醒","templateId":"arrival","recipients":["demo-001","demo-010","demo-013","demo-001"]}'
+  --data-binary @- <<'JSON'
+{"title":"周末到站提醒","templateId":"arrival","recipients":["demo-001","demo-010","demo-013","demo-001"]}
+JSON
 ```
 
 首次返回 `201`，状态为 `DRAFT`，版本为 1。同一创建身份使用相同请求标识和字段值重试，返回 `200` 和原任务的最新快照。更换创建身份、修改标题或改变收件人顺序后复用标识会得到 `409`。新任务需换一个标识。
@@ -54,23 +60,25 @@ curl -i "$base/tasks" \
 
 ## 2. 提交、初审、复核与投递
 
-将草稿响应里的 `id` 复制给下方变量。示例假定使用新建的草稿，实际客户端应读取每次响应中的最新 `version`。
+先确认第 1 节返回 `201`、`DRAFT` 和版本 1，再把响应中的 `id` 复制给下方变量。若收到 `200`，先核对已有任务进度。需要从头演练时换一个请求标识重新创建。实际客户端应读取每次响应中的最新 `version`。
 
 ```sh
 id='替换为响应中的任务编号'
 act() {
-  curl -sS "$base/tasks/$id/actions" \
+  curl -fsS "$base/tasks/$id/actions" \
     -H "X-Relay-Actor: $3" \
     -H 'Content-Type: application/json' \
-    -d "{\"action\":\"$1\",\"version\":$2}"
-  echo
+    -d "{\"action\":\"$1\",\"version\":$2}" || return 1
+  printf '\n'
 }
-act SUBMIT 1 AUTHOR
-act APPROVE 2 REVIEWER
-act CONFIRM 3 VERIFIER
-act DISPATCH 4 AUTHOR
-curl -sS "$base/tasks/$id"
+act SUBMIT 1 AUTHOR &&
+  act APPROVE 2 REVIEWER &&
+  act CONFIRM 3 VERIFIER &&
+  act DISPATCH 4 AUTHOR &&
+  curl -fsS "$base/tasks/$id"
 ```
+
+任一步发生 HTTP 错误或连接失败，后续操作就会停止。恢复连接后单独执行 `curl -fsS "$base/tasks/$id"`，根据状态和最新版本决定下一步。此处在同一终端切换演示身份，仅用于本机模拟。
 
 最终应有 **3 位收件人、5 条事件、版本 5**。其中 `demo-001` 送达，`demo-010` 失败，`demo-013` 仍为拦截。任务状态 `COMPLETED` 代表本次模拟已经结束，是否送达由每条回执决定。
 
@@ -130,7 +138,9 @@ id='替换为普通草稿编号'
 curl -i "$base/tasks/$id/edit" \
   -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
-  -d '{"version":1,"title":"本周阅读推荐","templateId":"weekly","recipients":["demo-001","demo-013"]}'
+  --data-binary @- <<'JSON'
+{"version":1,"title":"本周阅读推荐","templateId":"weekly","recipients":["demo-001","demo-013"]}
+JSON
 ```
 
 成功返回 `200` 和完整任务。草稿编号、创建时间与历史事件保持不变。切换模板或修改日期会采用目录中当前版本的模板生成正文。同一模板下省略 `variables` 会保留已存日期和原文。标题去除首尾空白、名单规范化及去重后，如果内容没有变化则保留原版本与更新时间。有效修改会增加一次版本和一条 `EDIT` 事件，后续提交初审请使用新版本。编辑事件不能通过 `/actions` 直接创建。
@@ -156,10 +166,11 @@ curl -i "$base/tasks/RD-1002/revision" \
 ```sh
 id='替换为新修订草稿的编号'
 members=$(printf '"demo-%03d",' {1..36})
-curl -fsS "$base/tasks/$id/edit" \
-  -H 'X-Relay-Actor: AUTHOR' \
-  -H 'Content-Type: application/json' \
-  -d '{"version":1,"title":"体验日满意度调研","templateId":"survey","variables":{"deadline":"2099-12-31"},"recipients":['"${members%,}"']}' &&
+printf '{"version":1,"title":"体验日满意度调研","templateId":"survey","variables":{"deadline":"2099-12-31"},"recipients":[%s]}\n' "${members%,}" |
+  curl -fsS "$base/tasks/$id/edit" \
+    -H 'X-Relay-Actor: AUTHOR' \
+    -H 'Content-Type: application/json' \
+    --data-binary @- &&
   act SUBMIT 2 AUTHOR
 ```
 
@@ -175,11 +186,11 @@ curl -fsS "$base/tasks/$id/edit" \
 
 ```sh
 id='替换为第 1 次重试申请的编号'
-act CANCEL 1 AUTHOR
-curl -i "$base/tasks/$id/reapply" \
-  -H 'X-Relay-Actor: AUTHOR' \
-  -H 'Content-Type: application/json' \
-  -d '{"version":2,"generation":1}'
+act CANCEL 1 AUTHOR &&
+  curl -fsSi "$base/tasks/$id/reapply" \
+    -H 'X-Relay-Actor: AUTHOR' \
+    -H 'Content-Type: application/json' \
+    -d '{"version":2,"generation":1}'
 ```
 
 成功返回 `201` 和一份新草稿。新草稿有独立编号，`version` 为 1，`generation` 为 2，`previousAttemptId` 指向刚取消的记录。新任务只有创建事件，排期为空，需重新提交并通过两级审核。
@@ -237,7 +248,9 @@ curl -fsS -D - "$base/tasks/RD-1006/receipts.csv?status=FAILED" \
 curl -i "$base/groups" \
   -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
-  -d '{"name":"周末活动","recipients":["demo-002","demo-013","demo-002"]}'
+  --data-binary @- <<'JSON'
+{"name":"周末活动","recipients":["demo-002","demo-013","demo-002"]}
+JSON
 curl -sS "$base/groups"
 ```
 
@@ -254,7 +267,15 @@ curl -sS "$base/groups"
 
 ## 10. 设置与撤销定时发送
 
-用新的请求标识创建一份任务，按第 2 节执行到 `act CONFIRM 3 VERIFIER`，先保留在 `APPROVED`。将下面的时间替换为未来时刻，使用当前版本号请求 `POST /api/tasks/{id}/schedule`。
+用新的请求标识创建任务，将 `id` 设为它的编号。沿用第 2 节的 `act` 函数，运行下方三步后停在 `APPROVED`，不要提前执行 `DISPATCH`。
+
+```sh
+act SUBMIT 1 AUTHOR &&
+  act APPROVE 2 REVIEWER &&
+  act CONFIRM 3 VERIFIER
+```
+
+确认任务为 `APPROVED` 且版本为 4 后，将下方示例时间替换为未来时刻，再执行 `POST /api/tasks/{id}/schedule`。
 
 ```sh
 curl -i "$base/tasks/$id/schedule" \
