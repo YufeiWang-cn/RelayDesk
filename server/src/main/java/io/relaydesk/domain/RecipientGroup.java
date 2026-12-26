@@ -15,6 +15,10 @@ public record RecipientGroup(String id, String name, List<String> recipients, lo
         recipients = Receipt.prepareAll(recipients).stream().map(Receipt::recipient).toList();
     }
 
+    public static RecipientGroup create(String id, String name, List<String> recipients) {
+        return new RecipientGroup(id, UserText.requireVisible(name, "分组名称"), recipients, 1);
+    }
+
     public void requireVersion(long expected) {
         if (expected != version) {
             throw new IllegalStateException("分组已变化，请刷新后核对");

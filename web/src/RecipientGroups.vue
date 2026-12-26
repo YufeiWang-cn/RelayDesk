@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw, Users } from '@lucide/vue'
-import { ApiError, recipientStats, request, type Group } from './relay'
+import { ApiError, hasVisibleText, recipientStats, request, type Group } from './relay'
 import { canCreate, type Actor } from './actors'
 
 const props = defineProps<{ entries: string[], disabled: boolean, actor: Actor }>()
@@ -107,7 +107,8 @@ async function applyChange() {
   const title = name.value.trim()
   const stats = recipientStats(props.entries)
   if (!pending) {
-    if (!title || Array.from(title).length > 30) { error.value = '请输入 1 至 30 个字符的分组名称。'; return }
+    if (!hasVisibleText(title)) { error.value = '请填写可见的分组名称。'; return }
+    if (Array.from(title).length > 30) { error.value = '分组名称最多 30 个字符。'; return }
     if (!props.entries.length || stats.problem) { error.value = stats.problem || '请先填写虚拟收件人。'; return }
   }
   busy.value = true

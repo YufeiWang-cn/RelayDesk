@@ -29,7 +29,7 @@ class GroupApi {
     @PostMapping
     ResponseEntity<RecipientGroup> create(@RequestBody CreateGroup request, @RequestHeader HttpHeaders headers) {
         Actor.requireAuthor(DemoIdentity.read(headers));
-        var group = new RecipientGroup(UUID.randomUUID().toString(), request.name(), request.recipients(), 1);
+        var group = RecipientGroup.create(UUID.randomUUID().toString(), request.name(), request.recipients());
         var saved = store.create(group);
         return ResponseEntity.status(saved.created() ? HttpStatus.CREATED : HttpStatus.OK).body(saved.group());
     }

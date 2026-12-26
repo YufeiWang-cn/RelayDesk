@@ -88,3 +88,94 @@ test('failed verification blocks changes across reopening until a fresh read suc
   await page.unroute('**' + path)
   await verifyAfterClick(refresh)
 })
+
+test('only a valid newer poll clears an uncertain unschedule and shows the delivered receipt', async ({ page }) => {
+  const createdAt = '2099-12-30T09:00:00Z'
+  const scheduledAt = '2099-12-30T09:02:00Z'
+  const scheduled: Task = {
+    id: 'RD-9501', title: '撤销中断后核对定时投递', channel: 'SMS', templateId: 'arrival',
+    templateVersion: 1, variables: {}, content: '模拟包裹到站提醒。', status: 'SCHEDULED',
+    sourceTaskId: null, revisionOf: null, generation: 0, previousAttemptId: null,
+    createdAt, updatedAt: createdAt, scheduledAt, version: 5,
+    deliveryPolicy: { maxDelayMinutes: 5, onLate: 'EXPIRE' },
+    receipts: [{ recipient: 'demo-001', status: 'WAITING' }],
+    events: [
+      { action: 'CREATE', actor: 'AUTHOR', at: createdAt, note: '' },
+      { action: 'SUBMIT', actor: 'AUTHOR', at: createdAt, note: '' },
+      { action: 'APPROVE', actor: 'REVIEWER', at: createdAt, note: '' },
+      { action: 'CONFIRM', actor: 'VERIFIER', at: createdAt, note: '' },
+      { action: 'SCHEDULE', actor: 'AUTHOR', at: createdAt, note: scheduledAt },
+    ],
+  }
+  const completed: Task = {
+    ...scheduled, status: 'COMPLETED', version: scheduled.version + 1, scheduledAt: null, updatedAt: scheduledAt,
+    receipts: [{ recipient: 'demo-001', status: 'DELIVERED' }],
+    events: [...scheduled.events, { action: 'DISPATCH', actor: 'SYSTEM', at: scheduledAt, note: '' }],
+  }
+  const path = '/api/tasks/' + scheduled.id
+  let writes = 0
+  let reads = 0
+  const pageErrors: string[] = []
+  page.on('pageerror', err => pageErrors.push(err.message))
+  await page.clock.install({ time: new Date(createdAt) })
+  await page.clock.pauseAt(new Date('2099-12-30T09:01:00Z'))
+  await page.route('**/api/templates', route => route.fulfill({ json: [
+    { id: 'arrival', name: '包裹到站提醒', channel: 'SMS', version: 1, dateVariable: null, content: scheduled.content },
+  ] }))
+  await page.route('**/api/tasks', route => route.fulfill({ json: [scheduled] }))
+  await page.route('**' + path + '/actions', async route => {
+    writes++
+    expect(route.request().postDataJSON()).toEqual({ version: scheduled.version, action: 'UNSCHEDULE' })
+    await route.abort('failed')
+  })
+  await page.route('**' + path, async route => {
+    expect(route.request().method()).toBe('GET')
+    reads++
+    const snapshot = [
+      scheduled,
+      { ...completed, receipts: undefined },
+      { ...completed, receipts: scheduled.receipts },
+    ][reads - 1] ?? completed
+    await route.fulfill({ json: snapshot })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: '查看 ' + scheduled.title, exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '任务详情' })
+  const badge = dialog.locator('.detail-title .badge')
+  const refresh = dialog.getByRole('button', { name: '重试刷新' })
+  await dialog.getByRole('button', { name: '撤销定时', exact: true }).click()
+  await dialog.getByRole('button', { name: '确认撤销定时' }).click()
+  await expect(refresh).toBeEnabled()
+  await expect(badge).toHaveText('待核对')
+  expect(reads).toBe(1)
+
+  // The first due poll has a higher version but no receipts. It must not replace the scheduled task.
+  const damaged = page.waitForResponse(r => new URL(r.url()).pathname === path)
+  await page.clock.runFor(60_000)
+  await (await damaged).finished()
+  await expect(badge).toHaveText('待核对')
+  await expect(refresh).toBeEnabled()
+  await expect(dialog.locator('.notice.success')).toHaveCount(0)
+  expect(reads).toBe(2)
+
+  // A COMPLETED task with the old WAITING receipt is not a confirmed outcome either.
+  const inconsistent = page.waitForResponse(r => new URL(r.url()).pathname === path)
+  await page.clock.fastForward(20_000)
+  await (await inconsistent).finished()
+  await expect(badge).toHaveText('待核对')
+  await expect(refresh).toBeEnabled()
+  expect(reads).toBe(3)
+
+  // Pass the polling backoff without clicking refresh or retrying the write.
+  await page.clock.fastForward(20_000)
+  await expect(badge).toHaveText('已完成')
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(refresh).toHaveCount(0)
+  await expect(dialog.locator('.receipt code')).toHaveText('demo-001')
+  await expect(dialog.locator('.receipt .badge')).toHaveText('已送达')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('tbody .task-stage')).toHaveText('已完成')
+  expect(writes).toBe(1)
+  expect(pageErrors).toEqual([])
+})

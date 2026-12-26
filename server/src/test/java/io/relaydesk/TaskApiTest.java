@@ -211,6 +211,35 @@ class TaskApiTest {
     }
 
     @Test
+    void taskTitlesMustBeVisibleStringsOnCreationAndEdit() throws Exception {
+        String key = "visible-title";
+        List<Object> invalid = List.of(123, false, "\u00A0", "\u200B\u2060\uFEFF", "\u3164");
+        for (Object title : invalid) {
+            error(send(post(TASKS).header("Idempotency-Key", key),
+                    Map.of("title", title, "templateId", "arrival", "recipients", ONE)), 400);
+        }
+        String title = "周末提醒 👩‍💻";
+        Task draft = read(create(key, title, "arrival", ONE), 201, Task.class);
+        assertThat(draft.title()).isEqualTo(title);
+        for (Object replacement : invalid) {
+            error(send(post(EDIT, draft.id()), Map.of("title", replacement, "templateId", "arrival",
+                    "recipients", ONE, "version", draft.version())), 400);
+        }
+        assertThat(detail(draft.id())).isEqualTo(draft);
+    }
+
+    @Test
+    void multipleJsonRootsCannotExecuteEvenTheFirstAction() throws Exception {
+        Task draft = read(create("multiple-roots", "单次操作", "arrival", ONE), 201, Task.class);
+        error(mvc.perform(post(ACTIONS, draft.id()).header(ACTOR, AUTHOR.name()).contentType(APPLICATION_JSON)
+                .content("""
+                        {"action":"SUBMIT","version":1}
+                        {"action":"CANCEL","version":2}
+                        """)), 400);
+        assertThat(detail(draft.id())).isEqualTo(draft);
+    }
+
+    @Test
     void rejectionRequiresAReasonAndClosesTheTask() throws Exception {
         Task draft = read(create("rejection", "提醒", "arrival", ONE), 201, Task.class);
         Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);

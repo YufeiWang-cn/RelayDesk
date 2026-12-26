@@ -10,7 +10,7 @@ import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
 import RevisionComparison from './RevisionComparison.vue'
 import {
-  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleReason, localTime, needsDeadline, receiptLabels, rejectionReason, request, stages,
+  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleText, localTime, needsDeadline, receiptLabels, rejectionReason, request, stages, validSnapshot,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
@@ -119,6 +119,10 @@ watch(actor, () => {
   success.value = ''
   if (!stale.value && !props.unverified) error.value = ''
 })
+// Only clear the pending verification notice. A rejected concurrent change still needs its conflict message.
+watch(() => props.unverified, locked => {
+  if (!locked) error.value = ''
+})
 watch(() => props.task, (task, previous) => {
   confirm.value = null
   note.value = ''
@@ -133,7 +137,8 @@ watch(() => props.task, (task, previous) => {
   }
   filter.value = 'ALL'
   if (previous.status === 'SCHEDULED' && task.status === 'COMPLETED') {
-    success.value = '定时模拟发送已完成，可查看投递回执。'
+    success.value = task.events.at(-1)?.actor === 'SYSTEM'
+      ? '定时模拟发送已完成，可查看投递回执。' : '模拟发送已完成，可查看投递回执。'
     tab.value = 'receipts'
   } else if (previous.status !== task.status && (task.status === 'ON_HOLD' || task.status === 'EXPIRED')) {
     success.value = ''
@@ -165,17 +170,13 @@ function goBack() {
   error.value = ''
   nextTick(() => opener?.focus())
 }
-function validSnapshot(task: Task) {
-  return task?.id === props.task.id && Number.isSafeInteger(task.version) && task.version >= props.task.version &&
-    Object.hasOwn(stages, task.status) && Array.isArray(task.events) && Array.isArray(task.receipts)
-}
 async function reconcile(automatic: boolean) {
   busy.value = true
   error.value = ''
   try {
     // Read the authoritative state, never replay the mutation on an ambiguous response.
     const fresh = await request<Task>('tasks/' + encodeURIComponent(props.task.id))
-    if (!validSnapshot(fresh)) throw new Error('任务数据不完整')
+    if (!validSnapshot(fresh, props.task)) throw new Error('任务数据不完整')
     if (automatic && fresh.version === props.task.version) {
       error.value = '尚未查到变更，请稍后再次核对。'
       return
@@ -192,7 +193,7 @@ async function run(action: Operation) {
   if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
   error.value = ''
   success.value = ''
-  if (action === 'REJECT' && !hasVisibleReason(note.value)) { error.value = '请填写可见的驳回意见。'; return }
+  if (action === 'REJECT' && !hasVisibleText(note.value)) { error.value = '请填写可见的驳回意见。'; return }
   if (action === 'REJECT' && noteCount.value > 200) { error.value = '驳回意见最多 200 个字符。'; return }
   if (action === 'SCHEDULE' && (!scheduleIso.value || Date.parse(scheduleIso.value) <= Date.now())) {
     error.value = '请选择有效的未来时间。'
@@ -207,8 +208,7 @@ async function run(action: Operation) {
       const successor = await request<Task>(path + '/reapply', {
         actor: actor.value, body: { version, generation: generation(props.task) },
       })
-      if (!successor?.id || !isSuccessor(props.task, successor) || !Array.isArray(successor.events) ||
-        !Array.isArray(successor.receipts)) throw new ApiError('重新申请结果待核对。', 0)
+      if (!validSnapshot(successor) || !isSuccessor(props.task, successor)) throw new ApiError('重新申请结果待核对。', 0)
       emit('created', successor)
       return
     }
@@ -216,6 +216,9 @@ async function run(action: Operation) {
       const revision = action === 'REVISION'
       if (!(revision ? canRevise.value : canRetry.value)) return
       const draft = await request<Task>(path + (revision ? '/revision' : '/retry-draft'), { actor: actor.value, body: { version } })
+      if (!validSnapshot(draft) || (revision ? draft.revisionOf : draft.sourceTaskId) !== props.task.id) {
+        throw new ApiError('关联任务待核对。', 0)
+      }
       emit('created', draft)
       return
     }
@@ -224,7 +227,7 @@ async function run(action: Operation) {
       : await request<Task>(path + '/actions', {
           actor: actor.value, body: { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) },
         })
-    if (!validSnapshot(task) || task.version <= version) throw new ApiError('任务响应异常', 0)
+    if (!validSnapshot(task, props.task) || task.version <= version) throw new ApiError('任务响应异常', 0)
     success.value = action === 'RELEASE' && task.status === 'APPROVED'
       ? '已恢复待发送，尚未投递。请另行选择模拟发送或定时发送。'
       : eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
@@ -233,7 +236,7 @@ async function run(action: Operation) {
     nextTick(() => resultMessage.value?.focus())
   } catch (e) {
     error.value = (e as Error).message
-    if (e instanceof ApiError && (e.status === 0 || e.status === 408 || e.status >= 500 || (e.status >= 200 && e.status < 300))) {
+    if (e instanceof ApiError && e.uncertainWrite) {
       confirm.value = null
       if (action === 'RETRY_DRAFT' || action === 'REVISION' || action === 'REAPPLY') {
         checkingReapplication = action === 'REAPPLY'

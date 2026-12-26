@@ -91,7 +91,9 @@ class GroupApiTest {
     @Test
     void validationCountsUnicodeCodePointsAndLimitsInputBeforeDeduplication() throws Exception {
         String name = "名".repeat(29) + "📬";
-        error(create("  ", ONE), 400);
+        for (Object invalid : List.of(123, false, "  ", "\u00A0", "\u200B\u2060\uFEFF", "\u3164")) {
+            error(send(post(GROUPS), Map.of("name", invalid, "recipients", ONE)), 400);
+        }
         error(create("不允许\n换行", ONE), 400);
         error(create(name + "字", ONE), 400);
         error(create(name, List.of()), 400);

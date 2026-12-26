@@ -62,18 +62,34 @@ export interface Task {
   receipts: { recipient: string, status: ReceiptStatus }[]
   events: { action: string, at: string, note: string, actor?: EventActor }[]
 }
+// Never discard a known task or unlock its actions on a partial response.
+export function validSnapshot(task: Task, previous?: Task) {
+  return typeof task?.id === 'string' && !!task.id && Number.isSafeInteger(task.version) && task.version > 0 &&
+    (!previous || (task.id === previous.id && task.version >= previous.version)) &&
+    Object.hasOwn(stages, task.status) && Object.hasOwn(channels, task.channel) &&
+    typeof task.title === 'string' && typeof task.content === 'string' &&
+    Array.isArray(task.events) && task.events.length > 0 && task.events.every(e => typeof e?.action === 'string') &&
+    Array.isArray(task.receipts) && task.receipts.length > 0 &&
+    task.receipts.every(r => {
+      if (typeof r?.recipient !== 'string') return false
+      if (r.status === 'BLOCKED') return true
+      if (task.status === 'COMPLETED') return r.status === 'DELIVERED' || r.status === 'FAILED'
+      if (task.status === 'EXPIRED' || task.status === 'CANCELLED' || task.status === 'REJECTED') return r.status === 'NOT_SENT'
+      return r.status === 'WAITING'
+    })
+}
 export function needsDeadline(task: Task) {
   return task.status === 'DRAFT' && !!task.revisionOf && task.templateId === 'survey' && !task.variables?.deadline
 }
 export function canEditDraft(task: Task, actor: Actor) {
   return task.status === 'DRAFT' && !task.sourceTaskId && taskAccess(task, actor).canAct
 }
-export function hasVisibleReason(text: string) {
+export function hasVisibleText(text: string) {
   return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text.replace(/[\u115f\u1160\u2800\u3164\uffa0]/gu, ''))
 }
 export function rejectionReason(task?: Task) {
   const reason = task?.events.find(event => event.action === 'REJECT')?.note?.trim() ?? ''
-  return hasVisibleReason(reason) ? reason : '暂无驳回意见'
+  return hasVisibleText(reason) ? reason : '暂无驳回意见'
 }
 export const actionLabels = {
   SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',
@@ -98,6 +114,9 @@ export class ApiError extends Error {
   constructor(message: string, status: number) {
     super(message)
     this.status = status
+  }
+  get uncertainWrite() {
+    return this.status === 0 || this.status === 408 || this.status >= 500 || (this.status >= 200 && this.status < 300)
   }
 }
 type WriteRequest = { actor: Actor, method?: 'POST' | 'PUT' | 'DELETE', body?: unknown, key?: string }

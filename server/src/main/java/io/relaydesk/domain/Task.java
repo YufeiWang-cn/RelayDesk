@@ -92,7 +92,7 @@ public record Task(
             throw new IllegalArgumentException("请选择模板");
         }
         Template.Rendered message = template.render(inputs, now);
-        return new Task(id, title, template.id(), template.channel(), message.content(),
+        return new Task(id, UserText.requireVisible(title, "任务名称"), template.id(), template.channel(), message.content(),
                 Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
                 List.of(new Event(Action.CREATE, now, "", actor)), null, null, null,
                 template.version(), message.variables(), 0, null, DeliveryPolicy.forTemplate(template.id()));
@@ -113,7 +113,7 @@ public record Task(
         if (template == null) {
             throw new IllegalArgumentException("请选择模板");
         }
-        String normalized = normalizeTitle(newTitle);
+        String normalized = normalizeTitle(UserText.requireVisible(newTitle, "任务名称"));
         List<Receipt> nextReceipts = Receipt.prepareAll(recipients);
         boolean templateChanged = !templateId.equals(template.id());
         // Omitted or identical values preserve the exact saved message, even after catalog changes.

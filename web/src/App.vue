@@ -13,7 +13,7 @@ import DeliveryInsights from './DeliveryInsights.vue'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
-import { channelIds, channels, localTime, request, stages, type Channel, type Stage, type Task, type Template } from './relay'
+import { channelIds, channels, localTime, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
 
 const pages = {
   tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
@@ -78,15 +78,21 @@ watch(numPages, n => { currentPage.value = Math.min(currentPage.value, n) })
 watch(title, name => { document.title = name + ' · RelayDesk' })
 
 let reloadId = 0
-async function load() {
+async function load(edit?: Task) {
+  if (edit) unverified.value.add(edit.id)
   const id = ++reloadId
   loading.value = true
   error.value = ''
   try {
     const [ts, tm] = await Promise.all([request<Task[]>('tasks'), request<Template[]>('templates')])
     if (id !== reloadId) return
+    if (!Array.isArray(ts) || !ts.every(task => validSnapshot(task))) throw new Error('任务数据不完整，请重试。')
+    if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
+      throw new Error('尚未查到草稿变更，请稍后再次核对。')
+    }
     tasks.value = ts
-    unverified.value.clear()
+    if (edit) unverified.value.delete(edit.id)
+    else unverified.value.clear()
     templates.value = tm
     ready.value = true
     if (modal.value === 'details' && !detail.value) {
@@ -165,7 +171,10 @@ async function checkDueTasks() {
         nextCheck.set(task, Date.now() + 2000)
         const index = tasks.value.indexOf(task)
         if (generation !== reloadId || index < 0 || !canCheck(task)) return
-        if (fresh.id === task.id && fresh.version > task.version) tasks.value[index] = fresh
+        if (validSnapshot(fresh, task) && fresh.version > task.version) {
+          tasks.value[index] = fresh
+          unverified.value.delete(task.id)
+        }
       } catch {
         nextCheck.set(task, Date.now() + 15000)
       }
@@ -223,7 +232,7 @@ onBeforeUnmount(() => {
         <div class="tools">
           <span class="mode"><i></i>本地模拟</span>
           <ActorPicker v-model="actor" :disabled="loading || !!modal"/>
-          <button class="icon-btn" title="刷新数据" aria-label="刷新数据" :disabled="loading" @click="load">
+          <button class="icon-btn" title="刷新数据" aria-label="刷新数据" :disabled="loading" @click="load()">
             <RefreshCw :class="{ spin: loading }"/>
           </button>
           <button class="icon-btn" title="模拟规则" aria-label="模拟规则" @click="modal = 'help'"><CircleHelp/></button>
@@ -239,7 +248,7 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="!canCreate(actor) && page !== 'insights'" class="actor-hint">如需新建任务或管理分组，请切换为「创建人」或「管理员」。</p>
         <div v-if="error" class="notice error" role="alert">
-          <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load">重试</button>
+          <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load()">重试</button>
         </div>
         <div v-if="page === 'tasks'" class="metrics">
           <button v-for="m in counts" :key="m.id" :class="['metric', m.id, { active: stage === m.id && channel === 'ALL' && !query }]"

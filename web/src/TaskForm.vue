@@ -6,13 +6,13 @@ import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
 import { canCreate, type Actor } from './actors'
 import { beginDraftRequest, findDraftRequest, finishDraftRequest } from './pendingDraft'
-import { ApiError, canEditDraft, channels, needsDeadline, recipientStats, rejectionReason, request, type Channel, type Task, type Template } from './relay'
+import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
   actor: Actor, draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
-const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [] }>()
+const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [edit?: Task] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
 const original = props.draft
 const title = ref(original?.title ?? '')
@@ -81,7 +81,7 @@ async function submit(recover = false) {
   const actor = props.actor
   if (busy.value || managingGroup.value || stale.value || !canCreate(actor) || (original && !canEditDraft(original, actor))) return
   error.value = ''
-  if (!title.value.trim()) { error.value = '请填写任务名称。'; return }
+  if (!hasVisibleText(title.value)) { error.value = '请填写可见的任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
   if (!selected.value) { error.value = '请选择消息模板。'; return }
   if (!recover && validateDate()) { error.value = validateDate(); return }
@@ -96,6 +96,7 @@ async function submit(recover = false) {
       const task = await request<Task>('tasks/' + encodeURIComponent(original.id) + '/edit', {
         actor, body: { ...body, version: original.version },
       })
+      if (!validSnapshot(task, original)) throw new ApiError('未收到有效的编辑结果。', 0)
       emit('edited', task)
       return
     }
@@ -110,7 +111,7 @@ async function submit(recover = false) {
       pending = await beginDraftRequest(actor, body)
     }
     const task = await request<Task>('tasks', { actor, body, key: pending.key })
-    if (!task?.id) throw new ApiError('未收到有效的任务编号。', 0)
+    if (!validSnapshot(task)) throw new ApiError('未收到完整的任务数据。', 0)
     finishDraftRequest(pending)
     emit('created', task)
   } catch (e) {
@@ -125,12 +126,12 @@ async function submit(recover = false) {
           (pending.persisted ? '本标签页刷新后，使用相同身份和内容重试可复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
       }
     }
-    if (e instanceof ApiError && e.status === 409) {
+    if (e instanceof ApiError && (e.status === 409 || (original && e.uncertainWrite))) {
       if (original) {
         stale.value = true
         error.value += ' 本次输入已保留在表单中，请返回核对最新任务后再编辑。'
       }
-      emit('conflict')
+      emit('conflict', original)
     }
   } finally { busy.value = false }
 }
