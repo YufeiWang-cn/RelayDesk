@@ -1,0 +1,44 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: server/pom.xml
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Type-check and build the console
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+      - name: Test the domain and API, then package the full application
+        run: mvn -B -ntp -f server/pom.xml -Pweb clean verify
+      - name: Run browser scenarios against the packaged JAR
+        working-directory: web
+        run: |
+          npx playwright install --with-deps chromium --only-shell
+          npm run test:e2e

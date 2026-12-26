@@ -13,7 +13,8 @@ export default defineConfig({
   },
   webServer: {
     command: 'java -jar ../server/target/relaydesk-0.1.0.jar --server.port=18479 --spring.datasource.url=jdbc:h2:mem:browser',
-    url: baseURL + '/api/templates',
+    // The servlet can accept requests while the startup runner is still seeding.
+    url: baseURL + '/api/tasks/RD-1008',
     reuseExistingServer: false,
     timeout: 90000,
   },

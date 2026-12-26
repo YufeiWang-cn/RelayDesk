@@ -1,23 +1,100 @@
+![RelayDesk · 多渠道消息投递沙箱](docs/images/relaydesk.svg)
+
+<div align="center">
+
+[![Verify](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml/badge.svg)](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml)
+**Java 17** · **Spring Boot** · **Vue 3** · **TypeScript** · **H2**
+
+[快速启动](#快速启动) · [演练一次群发](#演练一次群发) · [设计与取舍](#设计与取舍) · [API 手册](docs/api.md) · [测试与开发](#测试与开发)
+
+</div>
+
 # RelayDesk · 多渠道消息投递沙箱
 
-用一组虚拟收件人，演练短信、邮件和富媒体消息从草稿、两级审核到逐条回执的完整流程。所有处理均在本地完成，不需要网关账号、真实号码或邮件地址。
+群发任务显示「已完成」，每位收件人都收到消息了吗？两位审核者同时操作，哪一次决定会被保存？创建请求超时后，再点一次会不会多发一份？
 
-## 启动控制台
+RelayDesk 把这些问题放进一个可以在本机操作的消息控制台。选择短信、邮件或 RCS 富媒体模板，用虚拟编号创建任务，走完初审与复核，再按收件人查看每条回执。**所有投递都在本地模拟，无需消息网关、真实号码或邮箱。**
 
-使用 JDK 17、Maven 3.9 和 Node.js 22.12 以上版本，在项目根目录执行以下命令。
+![RelayDesk 控制台，展示任务统计、通道筛选与审核状态](docs/images/console.png)
+
+## 快速启动
+
+准备 JDK 17、Maven 3.9、Node.js 22.12 以上版本和 npm。在首次构建时需要联网下载依赖。
 
 ```sh
+git clone https://github.com/YufeiWang-cn/RelayDesk.git
+cd RelayDesk
 npm --prefix web ci
 npm --prefix web run build
 mvn -f server/pom.xml -Pweb clean verify
 java -jar server/target/relaydesk-0.1.0.jar
 ```
 
-打开 [控制台](http://127.0.0.1:8080)，选择「新建任务」，填写名称，点击「填入示例」，创建草稿后依次提交初审、通过初审和复核，最后模拟发送。也可按照 [API 演练](docs/api.md) 在终端创建并审核任务。
+打开 **[http://127.0.0.1:8080](http://127.0.0.1:8080)**。前端静态资源和后端服务已打进同一个 JAR，之后只需执行最后一条命令。首次打开会看到 6 份模板和 8 条可操作的示例任务。
 
-## 设计要点
+> 默认监听本机回环地址。H2 将任务写入启动目录下的 `data/`，重启会保留审核记录。若要从空白环境开始，可在新目录中使用 JAR 的绝对路径启动，并附加参数 `--relaydesk.seed=false`。这个参数只关闭样例初始化，已有记录仍会保留。
 
-- 草稿固化模板内容，每一次状态变更都保留独立的操作记录。
-- 重复创建使用请求标识去重，并发审核通过数据库版本条件阻止覆盖。
-- H2 文件数据库保存本地任务。测试使用内存数据库，与演示数据隔离。
-- 仅供本机演练。审核阶段由同一个使用者模拟，未实现多人身份或权限隔离。
+## 演练一次群发
+
+1. 点击「新建任务」，输入「周末到站提醒」，选择「短信 · 包裹到站提醒」。
+2. 点击「填入示例」，创建草稿。也可以在末尾再加一次 `demo-001`，观察重复编号如何合并。
+3. 在任务详情中依次点击「提交初审」「初审通过」「复核通过」。
+4. 点击「模拟发送」，核对 4 位待投递、1 位已拦截后确认。打开「收件人与回执」，切换结果筛选，再回到「操作记录」查看 5 次状态变更。
+
+| 虚拟收件人 | 预期结果 | 规则 |
+| --- | --- | --- |
+| `demo-001`、`demo-002`、`demo-025` | 3 位送达 | 普通编号按成功处理 |
+| `demo-010` | 1 位失败 | 尾号为 0 模拟投递失败 |
+| `demo-013` | 1 位拦截 | 与 `demo-099` 一样，在草稿阶段就被拦截 |
+
+**已完成**表示这轮处理结束。5 位收件人中实际尝试投递 4 位，成功 3 位。拦截和投递失败各有独立的回执。
+
+想试试并发冲突？在两个标签页打开同一条待初审任务。在第一个标签页通过初审，再回到第二个标签页提交驳回意见。后者会提示版本冲突，刷新后保留先前的审核决定。
+
+## 设计与取舍
+
+```mermaid
+flowchart LR
+    A[草稿] -->|提交| B[待初审]
+    B -->|通过| C[待复核]
+    C -->|通过| D[待发送]
+    D -->|模拟投递| E[已完成]
+    B -->|填写原因| F[已驳回]
+    C -->|填写原因| F
+    classDef done fill:#dff7ef,stroke:#57b99a,color:#145843
+    classDef declined fill:#ffebed,stroke:#e896a3,color:#913548
+    class E done
+    class F declined
+```
+
+任一非终态均可取消。已完成、已驳回和已取消的任务不能再次投递。
+
+| 问题 | 实现 | 验证方式 |
+| --- | --- | --- |
+| 创建成功后丢失响应 | 表单重试复用 `Idempotency-Key`，数据库用唯一约束防重。同一标识换内容返回 `409` | [浏览器丢包测试](web/e2e/retry.spec.ts) |
+| 两人同时审批 | 客户端仅提交动作和版本号。状态机校验流转，数据库按旧版本条件更新 | [并发审核测试](server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 发送后难以还原经过 | 创建时保存模板快照，状态、逐条回执与事件历史在同一行原子更新 | [任务模型](server/src/main/java/io/relaydesk/domain/Task.java) |
+| 演示数据覆盖真实操作 | 内置任务使用独立请求标识，再次启动跳过已存在的样例 | [重复初始化测试](server/src/test/java/io/relaydesk/DemoTasksTest.java) |
+
+请求依次经过 [Vue 控制台](web/src/App.vue)、[HTTP 接口](server/src/main/java/io/relaydesk/TaskApi.java)、[领域规则](server/src/main/java/io/relaydesk/domain) 和 [JDBC 存储](server/src/main/java/io/relaydesk/TaskStore.java)。领域层使用纯 Java，可单独测试。接口示例、参数限制和错误码见 [API 手册](docs/api.md)。
+
+### 适用范围
+
+这个项目适合演示审批机制、调试前后端和编写回归测试。三种渠道共用确定性的模拟规则，未接入运营商或邮件服务。两个审核阶段可由同一人操作，没有身份认证和角色隔离。任务列表一次加载完整快照，适合本地小数据集。请使用虚拟内容，保留默认的本机访问范围。
+
+## 测试与开发
+
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存数据库。
+
+```sh
+# 在已安装前端依赖的仓库根目录执行
+npm --prefix web run build
+mvn -f server/pom.xml -Pweb clean verify
+
+# 首次测试需要安装浏览器
+cd web
+npx playwright install chromium --only-shell
+npm run test:e2e
+```
+
+开发时可以在两个终端分别运行 `mvn -f server/pom.xml spring-boot:run` 和 `npm --prefix web run dev`。打开 Vite 输出的本机地址，`/api` 会代理到端口 `8080`。如已运行打包版本，请先关闭该进程。
