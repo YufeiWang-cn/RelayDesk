@@ -120,11 +120,28 @@ class TaskTest {
         var receipts = new ArrayList<>(original.receipts());
         var events = new ArrayList<>(original.events());
         Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
-                original.content(), original.status(), original.version(), START, START, receipts, events);
+                original.content(), original.status(), original.version(), START, START, receipts, events, null);
         receipts.clear();
         events.clear();
         assertEquals(original, restored);
         assertThrows(UnsupportedOperationException.class, () -> restored.events().clear());
         assertThrows(UnsupportedOperationException.class, () -> restored.receipts().clear());
+    }
+
+    @Test
+    void retryKeepsTheOriginalTemplateAndTruncatesOnlyAtCodePointBoundaries() {
+        Task task = Task.create("original", "📨".repeat(60), TEMPLATE, TARGETS, START);
+        for (Action action : List.of(SUBMIT, APPROVE, CONFIRM, DISPATCH)) task = advance(task, action);
+        Task retry = task.retryDraft("retry", task.version(), START.plusSeconds(5));
+        assertEquals("重试 · " + "📨".repeat(55), retry.title());
+        assertEquals(task.content(), retry.content());
+        assertEquals(task.channel(), retry.channel());
+        assertEquals(task.templateId(), retry.templateId());
+        assertEquals(task.id(), retry.sourceTaskId());
+        assertEquals(List.of(new Receipt("demo-010", WAITING)), retry.receipts());
+        assertEquals(1, retry.events().size());
+        assertEquals(1, retry.version());
+        assertEquals(DRAFT, retry.status());
+        assertThrows(IllegalStateException.class, () -> advance(retry, DISPATCH));
     }
 }

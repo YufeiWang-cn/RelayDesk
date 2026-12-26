@@ -22,11 +22,13 @@ public record Receipt(String recipient, ReceiptStatus status) {
         return new Receipt(recipient, status);
     }
 
-    Receipt dispatch() {
+    Receipt dispatch(boolean retry) {
         if (status != ReceiptStatus.WAITING) {
             return this;
         }
-        ReceiptStatus result = recipient.endsWith("0") ? ReceiptStatus.FAILED : ReceiptStatus.DELIVERED;
+        // A multiple of 10 simulates a transient failure, a multiple of 20 a persistent one.
+        int number = Integer.parseInt(recipient.substring("demo-".length()));
+        ReceiptStatus result = number % (retry ? 20 : 10) == 0 ? ReceiptStatus.FAILED : ReceiptStatus.DELIVERED;
         return new Receipt(recipient, result);
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CircleAlert, CircleCheck, RefreshCw } from '@lucide/vue'
+import { ArrowRight, CircleAlert, CircleCheck, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
 import {
@@ -8,8 +8,11 @@ import {
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
-const props = defineProps<{ task: Task, templates: Template[], loading: boolean, loadError: string }>()
-const emit = defineEmits<{ changed: [task: Task], close: [], conflict: [] }>()
+const props = defineProps<{
+  task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
+}>()
+const emit = defineEmits<{ changed: [task: Task], created: [task: Task], open: [id: string], close: [], conflict: [] }>()
+type Operation = Action | 'RETRY_DRAFT'
 const nextStep: Partial<Record<Stage, Action>> = {
   DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH',
 }
@@ -20,10 +23,13 @@ const filter = ref<ReceiptStatus | 'ALL'>('ALL')
 const receipts = computed(() => props.task.receipts.filter(r => filter.value === 'ALL' || r.status === filter.value))
 const waiting = computed(() => props.task.receipts.filter(r => r.status === 'WAITING').length)
 const blocked = computed(() => props.task.receipts.filter(r => r.status === 'BLOCKED').length)
+const failed = computed(() => props.task.receipts.filter(r => r.status === 'FAILED').length)
+const canRetry = computed(() => props.task.status === 'COMPLETED' && !props.task.sourceTaskId &&
+  !props.retryTask && failed.value > 0)
 const events = computed(() => [...props.task.events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
 const tab = ref<'events' | 'receipts'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
 const busy = ref(false)
-const confirm = ref<Action | null>(null)
+const confirm = ref<Operation | null>(null)
 const note = ref('')
 const noteCount = computed(() => Array.from(note.value.trim()).length)
 const error = ref('')
@@ -35,12 +41,12 @@ watch(() => props.task, () => {
   filter.value = 'ALL'
   stale.value = false
 })
-function promptFor(action: Action) {
+function promptFor(action: Operation) {
   success.value = ''
   error.value = ''
   confirm.value = action
 }
-async function run(action: Action) {
+async function run(action: Operation) {
   if (busy.value || props.loading || stale.value) return
   error.value = ''
   success.value = ''
@@ -48,7 +54,14 @@ async function run(action: Action) {
   if (action === 'REJECT' && noteCount.value > 200) { error.value = '驳回意见最多 200 个字符。'; return }
   busy.value = true
   try {
-    const task = await request<Task>('tasks/' + encodeURIComponent(props.task.id) + '/actions', {
+    const path = 'tasks/' + encodeURIComponent(props.task.id)
+    if (action === 'RETRY_DRAFT') {
+      if (!canRetry.value) return
+      const draft = await request<Task>(path + '/retry-draft', { version: props.task.version })
+      emit('created', draft)
+      return
+    }
+    const task = await request<Task>(path + '/actions', {
       version: props.task.version, action,
       ...(action === 'REJECT' ? { note: note.value.trim() } : {}),
     })
@@ -77,6 +90,12 @@ async function run(action: Action) {
         <span :class="['badge',task.status]">{{ stages[task.status] }}</span>
       </div>
       <p class="task-id">{{ task.id }}</p>
+      <div v-if="task.sourceTaskId" class="task-source">
+        <span :title="sourceTask?.title">来源任务 · {{ sourceTask?.title || task.sourceTaskId }}</span>
+        <button v-if="sourceTask" class="text-btn" :disabled="busy || loading" @click="emit('open', sourceTask.id)">
+          查看原任务 <ArrowRight :size="14"/>
+        </button>
+      </div>
       <div class="preview">
         <div class="line">
           <ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }} · {{ currentTemplate?.name || task.templateId }}
@@ -121,10 +140,14 @@ async function run(action: Action) {
             <textarea v-model="note" :disabled="busy" id="reason" placeholder="请说明驳回原因" rows="3"></textarea>
           </template>
           <p v-else-if="confirm === 'DISPATCH'">确认向 {{ waiting }} 位虚拟收件人模拟投递？已拦截 {{ blocked }} 位，不会发送真实消息。</p>
+          <p v-else-if="confirm === 'RETRY_DRAFT'">仅为 {{ failed }} 位失败收件人创建新草稿，需要重新审核，不会直接投递。</p>
           <p v-else>确认取消该任务？已取消的任务无法再次提交。</p>
         </div>
         <button class="btn" :disabled="busy" @click="confirm = null; error = ''">返回</button>
-        <button class="btn" :class="confirm === 'DISPATCH' ? 'primary' : 'danger'" :disabled="busy || loading" @click="run(confirm)">
+        <button v-if="confirm === 'RETRY_DRAFT'" class="btn primary" :disabled="busy || loading || !canRetry" @click="run('RETRY_DRAFT')">
+          <RefreshCw v-if="busy" class="spin"/>创建重试草稿
+        </button>
+        <button v-else class="btn" :class="confirm === 'DISPATCH' ? 'primary' : 'danger'" :disabled="busy || loading" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
         </button>
       </template>
@@ -135,7 +158,15 @@ async function run(action: Action) {
           <RefreshCw v-if="busy" class="spin"/>{{ actionLabels[primary] }}
         </button>
       </template>
-      <button v-else class="btn" @click="emit('close')">关闭</button>
+      <template v-else>
+        <button class="btn" @click="emit('close')">关闭</button>
+        <button v-if="retryTask && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', retryTask.id)">
+          查看重试任务 <ArrowRight/>
+        </button>
+        <button v-else-if="canRetry && !stale" class="btn primary" :disabled="loading" @click="promptFor('RETRY_DRAFT')">
+          <RotateCcw/>重试失败项
+        </button>
+      </template>
     </template>
   </Panel>
 </template>

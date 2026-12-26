@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 class TaskApi {
     record CreateTask(String title, String templateId, List<String> recipients) {}
     record ChangeTask(Action action, Long version, String note) {}
+    record RetryTask(Long version) {}
 
     private static final Pattern KEY = Pattern.compile("[a-zA-Z0-9._-]{1,80}");
     private final TaskStore store;
@@ -54,15 +55,36 @@ class TaskApi {
                     request.recipients(), clock.instant());
             return store.insert(key, body, task);
         });
+        return saved(result);
+    }
+
+    @PostMapping("/tasks/{id}/retry-draft")
+    ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody RetryTask request) {
+        requireVersion(request.version());
+        Task source = store.get(id);
+        // HTTP request keys cannot contain a colon. A source has only one retry, even across tabs.
+        String key = "retry:" + source.id();
+        String body = store.write(request);
+        return saved(store.replay(key, body).orElseGet(() -> {
+            Task draft = source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant());
+            return store.insert(key, body, draft);
+        }));
+    }
+
+    private static ResponseEntity<Task> saved(TaskStore.Saved result) {
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.task());
     }
 
     @PostMapping("/tasks/{id}/actions")
     Task act(@PathVariable String id, @RequestBody ChangeTask request) {
-        if (request.version() == null || request.version() < 1) {
-            throw new IllegalArgumentException("请提供正确的任务版本");
-        }
+        requireVersion(request.version());
         Task next = store.get(id).apply(request.action(), request.version(), request.note(), clock.instant());
         return store.replace(next, request.version());
+    }
+
+    private static void requireVersion(Long version) {
+        if (version == null || version < 1) {
+            throw new IllegalArgumentException("请提供正确的任务版本");
+        }
     }
 }

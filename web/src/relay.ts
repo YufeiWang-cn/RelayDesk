@@ -24,6 +24,7 @@ export interface Template {
 }
 export interface Task {
   id: string
+  sourceTaskId?: string | null
   title: string
   templateId: string
   channel: Channel

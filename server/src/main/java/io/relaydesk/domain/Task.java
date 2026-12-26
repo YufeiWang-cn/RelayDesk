@@ -17,7 +17,8 @@ public record Task(
         Instant createdAt,
         Instant updatedAt,
         List<Receipt> receipts,
-        List<Event> events
+        List<Event> events,
+        String sourceTaskId
 ) {
     private static final int MAX_RECIPIENTS = 100;
 
@@ -49,27 +50,52 @@ public record Task(
             throw new IllegalArgumentException("全部收件人均被拦截");
         }
         return new Task(id, title, template.id(), template.channel(), template.content(),
-                Status.DRAFT, 1, now, now, receipts, List.of(new Event(Action.CREATE, now, "")));
+                Status.DRAFT, 1, now, now, receipts, List.of(new Event(Action.CREATE, now, "")), null);
+    }
+
+    /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
+    public Task retryDraft(String newId, long expectedVersion, Instant now) {
+        requireVersion(expectedVersion);
+        if (status != Status.COMPLETED || sourceTaskId != null) {
+            throw new IllegalStateException("仅已完成的原任务可以创建重试草稿");
+        }
+        List<Receipt> failed = receipts.stream()
+                .filter(r -> r.status() == ReceiptStatus.FAILED)
+                .map(r -> Receipt.prepare(r.recipient()))
+                .toList();
+        if (failed.isEmpty()) {
+            throw new IllegalStateException("没有需要重试的失败回执");
+        }
+        String prefix = "重试 · ";
+        int remaining = 60 - prefix.codePointCount(0, prefix.length());
+        int length = Math.min(remaining, title.codePointCount(0, title.length()));
+        String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
+        return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
+                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项")), id);
+    }
+
+    private void requireVersion(long expectedVersion) {
+        if (expectedVersion != version) {
+            throw new IllegalStateException("任务版本已变化，请刷新后重试");
+        }
     }
 
     public Task apply(Action action, long version, String note, Instant now) {
         if (action == null) {
             throw new IllegalArgumentException("请选择操作");
         }
-        if (version != this.version) {
-            throw new IllegalStateException("任务版本已变化，请刷新后重试");
-        }
+        requireVersion(version);
 
         Status nextStatus = status.after(action);
         Event event = new Event(action, now, note);
         List<Event> history = new ArrayList<>(events);
         history.add(event);
         List<Receipt> nextReceipts = action == Action.DISPATCH
-                ? receipts.stream().map(Receipt::dispatch).toList()
+                ? receipts.stream().map(r -> r.dispatch(sourceTaskId != null)).toList()
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
-                createdAt, now, nextReceipts, history);
+                createdAt, now, nextReceipts, history, sourceTaskId);
     }
 
     private static <T> List<T> snapshot(List<T> values) {

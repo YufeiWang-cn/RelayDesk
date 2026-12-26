@@ -20,6 +20,8 @@ const modal = ref<'new' | 'details' | 'help' | null>(null)
 const taskId = ref('')
 const templateId = ref('')
 const detail = computed(() => tasks.value.find(t => t.id === taskId.value))
+const sourceTask = computed(() => tasks.value.find(t => t.id === detail.value?.sourceTaskId))
+const retryTask = computed(() => tasks.value.find(t => t.sourceTaskId === taskId.value))
 const channel = ref<Channel | 'ALL'>('ALL')
 const stage = ref<Filter>('ALL')
 const query = ref('')
@@ -229,8 +231,9 @@ onMounted(load)
     </main>
     <NewTask v-if="modal === 'new'" :templates="templates" :initial-id="templateId" :initial-channel="channel"
       @close="modal = null" @created="save($event, true)" @conflict="load"/>
-    <TaskDetails v-if="modal === 'details' && detail" :task="detail" :templates="templates" :loading="loading" :load-error="error"
-      @close="modal = null" @changed="save" @conflict="load"/>
+    <TaskDetails v-if="modal === 'details' && detail" :key="detail.id" :task="detail" :templates="templates"
+      :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
+      @close="modal = null" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
         <h3>从草稿到回执</h3>
@@ -238,7 +241,9 @@ onMounted(load)
         <h3>虚拟收件人</h3>
         <p>每次可输入 1 至 100 项，编号范围为 demo-001 至 demo-999。重复编号会自动合并。</p>
         <h3>模拟结果</h3>
-        <p>demo-013 和 demo-099 会被拦截。尾号为 0 的编号模拟发送失败，其余编号模拟送达。所有通道均不会向外部发送消息。</p>
+        <p>demo-013 和 demo-099 会被拦截。首次投递时，尾号为 0 的编号模拟发送失败，其余编号模拟送达。所有通道均不会向外部发送消息。</p>
+        <h3>重试失败项</h3>
+        <p>每个原任务只能为失败收件人创建一次重试草稿，需重新审核。重试时，编号末两位能被 20 整除的仍会失败，其余模拟恢复送达。</p>
       </div>
       <template #footer><button class="btn primary" @click="modal = null"><Check/>知道了</button></template>
     </Panel>

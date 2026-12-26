@@ -76,3 +76,33 @@ test('mobile · no horizontal overflow and a rejection needs a reason', async ({
   await expect(page.locator('.timeline')).toContainText('请核对模板')
   await expect(page.locator('.detail-title')).toContainText('已驳回')
 })
+
+test('retry · reapprove failed recipients only and preserve both histories', async ({ page }) => {
+  await page.goto('/')
+  await search(page).fill('RD-1006')
+  await button(page, '查看 自提点到站通知').click()
+  await button(page, '重试失败项').click()
+  await expect(page.locator('.confirm')).toContainText('仅为 8 位失败收件人')
+  await button(page, '创建重试草稿').click()
+  await expect(page.locator('.task-source')).toContainText('自提点到站通知')
+  await expect(page.locator('.detail-title')).toContainText('草稿')
+  await expect(page.locator('.timeline li')).toHaveCount(1)
+  await button(page, '收件人与回执（8）').click()
+  await expect(page.locator('.receipt code')).toHaveText([
+    'demo-010', 'demo-020', 'demo-030', 'demo-040', 'demo-050', 'demo-060', 'demo-070', 'demo-080',
+  ])
+  for (const action of ['提交初审', '初审通过', '复核通过', '模拟发送', '确认模拟发送']) {
+    await button(page, action).click()
+  }
+  await expect(button(page, '已送达 4')).toBeVisible()
+  await expect(button(page, '发送失败 4')).toBeVisible()
+  await expect(button(page, '重试失败项')).toHaveCount(0)
+  await button(page, '查看原任务').click()
+  await expect(button(page, '发送失败 8')).toBeVisible()
+  await expect(button(page, '已拦截 1')).toBeVisible()
+  await page.reload()
+  await search(page).fill('RD-1006')
+  await button(page, '查看 自提点到站通知').click()
+  await button(page, '查看重试任务').click()
+  await expect(button(page, '已送达 4')).toBeVisible()
+})

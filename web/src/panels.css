@@ -64,6 +64,20 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 .detail-title { align-items: flex-start }
 .detail-title h2 { font-size: 19px; line-height: 1.45; overflow-wrap: anywhere }
 .detail .task-id { font-size: 12px }
+.task-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 5px 12px;
+  background: var(--soft);
+  color: #555e89;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.task-source span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.task-source button { min-height: 34px }
 .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-top: 15px }
 .tabs button { padding: 14px 0; color: var(--sub); border-bottom: 2px solid transparent }
 .tabs .selected { color: var(--accent); border-color: currentColor; font-weight: 600 }

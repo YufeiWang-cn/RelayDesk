@@ -1,6 +1,7 @@
 package io.relaydesk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Event;
 import io.relaydesk.domain.Receipt;
@@ -40,6 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class TaskApiTest {
     private static final String TASKS = "/api/tasks";
+    private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -139,6 +141,66 @@ class TaskApiTest {
         assertThat(winner.events()).extracting(Event::action).containsExactly(
                 Action.CREATE, Action.SUBMIT, winner.status() == REVIEW ? Action.APPROVE : Action.REJECT);
         assertThat(detail(draft.id())).isEqualTo(winner);
+    }
+
+    @Test
+    void preRetrySnapshotsStillLoadAsOriginalTasks() throws Exception {
+        Task source = read(create("old-snapshot", "提醒", "arrival", ONE), 201, Task.class);
+        ObjectNode old = json.valueToTree(source);
+        old.remove("sourceTaskId");
+        assertThat(json.treeToValue(old, Task.class)).isEqualTo(source);
+    }
+
+    @Test
+    void concurrentRetriesCreateOneDraftForFailedRecipientsAndRequireFreshApproval() throws Exception {
+        Task source = complete(read(create("retry-mixed", "到达提醒", "arrival",
+                List.of("demo-001", "demo-010", "demo-013", "demo-020")), 201, Task.class));
+        var responses = race(() -> retry(source), () -> retry(source));
+        Task draft = read(responses.get(1), 201, Task.class);
+        assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(draft);
+        assertThat(draft.id()).isNotEqualTo(source.id());
+        assertThat(draft.sourceTaskId()).isEqualTo(source.id());
+        assertThat(draft.templateId()).isEqualTo(source.templateId());
+        assertThat(draft.channel()).isEqualTo(source.channel());
+        assertThat(draft.content()).isEqualTo(source.content());
+        assertThat(draft.status()).isEqualTo(DRAFT);
+        assertThat(draft.version()).isOne();
+        assertThat(draft.receipts()).containsExactly(new Receipt("demo-010", WAITING), new Receipt("demo-020", WAITING));
+        error(act(draft, "DISPATCH", ""), 409);
+
+        Task done = complete(draft);
+        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED), new Receipt("demo-020", FAILED));
+        error(retry(done), 409);
+        assertThat(read(retry(source), 200, Task.class)).isEqualTo(done);
+        assertThat(detail(source.id())).isEqualTo(source);
+        assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
+                .filteredOn(t -> source.id().equals(t.sourceTaskId())).containsExactly(done);
+    }
+
+    @Test
+    void retryRejectsIneligibleSourcesStaleVersionsAndRecipientOverrides() throws Exception {
+        Task draft = read(create("retry-invalid", "提醒", "arrival", List.of("demo-010")), 201, Task.class);
+        error(retry(draft), 409);
+        Task failed = complete(draft);
+        error(retry(draft), 409); // Same id, now with an out-of-date version.
+        error(send(post(RETRY_DRAFT, failed.id()), Map.of()), 400);
+        error(send(post(RETRY_DRAFT, failed.id()), Map.of("version", failed.version(), "recipients", ONE)), 400);
+        Task delivered = complete(read(create("retry-delivered", "提醒", "arrival", ONE), 201, Task.class));
+        error(retry(delivered), 409);
+        assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
+                .noneMatch(t -> failed.id().equals(t.sourceTaskId()) || delivered.id().equals(t.sourceTaskId()));
+    }
+
+    private ResultActions retry(Task source) throws Exception {
+        return send(post(RETRY_DRAFT, source.id()), Map.of("version", source.version()));
+    }
+
+    private Task complete(Task task) throws Exception {
+        for (String action : List.of("SUBMIT", "APPROVE", "CONFIRM", "DISPATCH")) {
+            task = read(act(task, action, ""), 200, Task.class);
+        }
+        assertThat(task.status()).isEqualTo(COMPLETED);
+        return task;
     }
 
     private ResultActions create(String key, String title, String template, List<String> recipients) throws Exception {
