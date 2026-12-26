@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ArrowRight, CircleAlert, CircleCheck, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
+import ReceiptExport from './ReceiptExport.vue'
 import {
   actionLabels, ApiError, canEditDraft, channels, eventLabels, localTime, receiptLabels, rejectionReason, request, stages,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
@@ -135,6 +136,8 @@ async function run(action: Operation) {
             {{ label }} {{ task.receipts.filter(r => r.status === name).length }}
           </button>
         </div>
+        <ReceiptExport v-if="task.status === 'COMPLETED'" :task-id="task.id" :status="filter"
+          :count="receipts.length" :loading="loading || busy"/>
         <p v-if="!receipts.length" class="hint">当前没有此类回执。</p>
         <div class="receipt" v-for="r in receipts" :key="r.recipient">
           <code>{{ r.recipient }}</code>

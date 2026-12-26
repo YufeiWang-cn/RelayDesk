@@ -1,0 +1,101 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { CircleAlert, Download, RefreshCw } from '@lucide/vue'
+import { receiptLabels, type ReceiptStatus } from './relay'
+
+const props = defineProps<{
+  taskId: string, status: ReceiptStatus | 'ALL', count: number, loading: boolean
+}>()
+const range = computed(() => (props.status === 'ALL' ? '全部回执' : receiptLabels[props.status]) + ' · ' + props.count + ' 行')
+const pending = ref('')
+const recent = ref<ReceiptStatus | 'ALL'>()
+const error = ref('')
+const disabled = computed(() => props.loading || !!pending.value || !props.count ||
+  props.status === 'WAITING' || recent.value === props.status)
+let active: AbortController | undefined
+let cooldown: number | undefined
+
+watch(() => props.status, () => { error.value = '' })
+onBeforeUnmount(() => {
+  window.clearTimeout(cooldown)
+  active?.abort()
+  active = undefined
+})
+
+async function download() {
+  if (disabled.value) return
+  const { taskId, status } = props
+  const controller = new AbortController()
+  active = controller
+  pending.value = range.value
+  error.value = ''
+  const timer = window.setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch('/api/tasks/' + encodeURIComponent(taskId) + '/receipts.csv?status=' + status, {
+      headers: { Accept: 'text/csv, application/json' }, signal: controller.signal, cache: 'no-store',
+    })
+    const mime = response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase()
+    if (!response.ok || mime !== 'text/csv') {
+      const data = await response.json().catch(() => undefined)
+      error.value = data?.message || (response.ok ? '服务未返回 CSV 文件。' : '导出请求失败（' + response.status + '）。')
+      return
+    }
+    // Keep the original bytes, including the UTF-8 BOM used by spreadsheet software.
+    const file = await response.blob()
+    if (active !== controller || controller.signal.aborted) return
+    if (!file.size) { error.value = '服务返回了空文件。'; return }
+    const link = document.createElement('a')
+    const url = URL.createObjectURL(file)
+    try {
+      link.href = url
+      link.download = 'relaydesk-' + taskId.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + status + '.csv'
+      document.body.append(link)
+      link.click()
+      recent.value = status
+      window.clearTimeout(cooldown)
+      cooldown = window.setTimeout(() => { recent.value = undefined }, 600)
+    } finally {
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+  } catch {
+    if (active === controller) error.value = controller.signal.aborted ? '导出请求超时。' : '无法下载文件，请检查本地服务。'
+  } finally {
+    window.clearTimeout(timer)
+    if (error.value) error.value = pending.value + ' 导出失败。' + error.value
+    active = undefined
+    pending.value = ''
+  }
+}
+</script>
+
+<template>
+  <div class="receipt-export">
+    <span aria-live="polite">{{ pending ? '正在导出 ' + pending : range }}</span>
+    <button class="btn" :disabled="disabled" @click="download">
+      <RefreshCw v-if="pending" class="spin"/><Download v-else/>导出 CSV
+    </button>
+  </div>
+  <div v-if="error" class="notice error" role="alert">
+    <CircleAlert/>{{ error }} 可重新点击「导出 CSV」。
+  </div>
+</template>
+
+<style scoped>
+.receipt-export {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 9px;
+  margin-bottom: 8px;
+  background: #f7f8fc;
+  color: #56617c;
+  font-size: 13px;
+}
+.receipt-export span { flex: 1 1 110px; line-height: 1.6 }
+.receipt-export .btn { color: var(--accent); height: 36px; padding: 0 11px; font-size: 13px; margin-left: auto }
+.receipt-export .btn svg { width: 16px; height: 16px }
+</style>

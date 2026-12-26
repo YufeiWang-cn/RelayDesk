@@ -29,12 +29,15 @@ import java.util.stream.Stream;
 
 import static io.relaydesk.domain.ReceiptStatus.*;
 import static io.relaydesk.domain.Status.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -45,6 +48,8 @@ class TaskApiTest {
     private static final String EDIT = TASKS + "/{id}/edit";
     private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
     private static final String REVISION = TASKS + "/{id}/revision";
+    private static final String RECEIPTS_CSV = TASKS + "/{id}/receipts.csv";
+    private static final String CSV_HEADER = "\uFEFF任务编号,任务版本,投递通道,虚拟收件人,回执状态,投递完成时间(UTC)\r\n";
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -306,6 +311,54 @@ class TaskApiTest {
         assertThat(detail(rejectedRetry.id())).isEqualTo(rejectedRetry);
         assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
                 .noneMatch(t -> rejected.id().equals(t.revisionOf()) || rejectedRetry.id().equals(t.revisionOf()));
+    }
+
+    @Test
+    void receiptsCsvPreservesOrderAndFiltersWithoutExposingMessageTextOrChangingTheTask() throws Exception {
+        Task done = complete(read(create("csv-mixed", "仅供页面显示的标题", "arrival",
+                List.of("demo-020", "demo-013", "demo-007", "demo-010")), 201, Task.class));
+        String prefix = done.id() + "," + done.version() + "," + done.channel().name() + ",";
+        String suffix = "," + done.updatedAt() + "\r\n";
+        String firstFailure = prefix + "demo-020,FAILED" + suffix;
+        String blocked = prefix + "demo-013,BLOCKED" + suffix;
+        String delivered = prefix + "demo-007,DELIVERED" + suffix;
+        String lastFailure = prefix + "demo-010,FAILED" + suffix;
+        String all = csv(done, null);
+        assertThat(all).isEqualTo(CSV_HEADER + firstFailure + blocked + delivered + lastFailure)
+                .doesNotContain(done.title(), done.content());
+        assertThat(csv(done, "ALL")).isEqualTo(all);
+        assertThat(csv(done, "FAILED")).isEqualTo(CSV_HEADER + firstFailure + lastFailure);
+        assertThat(csv(done, "DELIVERED")).isEqualTo(CSV_HEADER + delivered);
+        assertThat(csv(done, "BLOCKED")).isEqualTo(CSV_HEADER + blocked);
+        assertThat(detail(done.id())).isEqualTo(done);
+    }
+
+    @Test
+    void receiptsCsvDistinguishesEmptyResultsFromInvalidFiltersAndUnavailableTasks() throws Exception {
+        Task draft = read(create("csv-empty", "提醒", "weekly", ONE), 201, Task.class);
+        error(mvc.perform(get(RECEIPTS_CSV, draft.id())), 409);
+        error(mvc.perform(get(RECEIPTS_CSV, "00000000-0000-0000-0000-000000000000")), 404);
+        Task done = complete(draft);
+        assertThat(csv(done, "FAILED")).isEqualTo(CSV_HEADER);
+        for (String invalid : List.of("", "WAITING", "UNKNOWN")) {
+            error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", invalid)), 400);
+        }
+        error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", "ALL", "FAILED")), 400);
+        error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("stats", "FAILED")), 400);
+        error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", "ALL").param("extra", "true")), 400);
+        assertThat(detail(done.id())).isEqualTo(done);
+    }
+
+    private String csv(Task task, String filter) throws Exception {
+        var request = get(RECEIPTS_CSV, task.id());
+        if (filter != null) request.param("status", filter);
+        String filename = "relaydesk-" + task.id() + "-" + (filter == null ? "ALL" : filter) + ".csv";
+        var response = mvc.perform(request).andExpect(status().isOk())
+                .andExpect(content().contentType("text/csv;charset=UTF-8"))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"" + filename + "\""))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn().getResponse();
+        return new String(response.getContentAsByteArray(), UTF_8);
     }
 
     private ResultActions revise(Task source) throws Exception {
