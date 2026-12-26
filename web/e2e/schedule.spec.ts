@@ -1,22 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
+import { advanceTask, createDraft } from './actors'
 
 test.use({ timezoneId: 'Asia/Shanghai' })
 
 async function openApproved(page: Page, title: string, key: string) {
-  const response = await page.request.post('/api/tasks', {
-    headers: { 'Idempotency-Key': key },
-    data: { title, templateId: 'arrival', recipients: ['demo-001', 'demo-013', 'demo-010'] },
+  const draft = await createDraft(page.request, key, {
+    title, templateId: 'arrival', recipients: ['demo-001', 'demo-013', 'demo-010'],
   })
-  expect(response.status()).toBe(201)
-  let task: Task = await response.json()
-  for (const action of ['SUBMIT', 'APPROVE', 'CONFIRM']) {
-    const next = await page.request.post('/api/tasks/' + task.id + '/actions', {
-      data: { action, version: task.version },
-    })
-    expect(next.status()).toBe(200)
-    task = await next.json()
-  }
+  const task = await advanceTask(page.request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM')
   await page.goto('/')
   await page.getByRole('searchbox').fill(title)
   await page.getByRole('button', { name: '查看 ' + title, exact: true }).click()
@@ -66,8 +58,12 @@ test('the running service dispatches once at the deadline and refreshes the open
   await expect(page.locator('.receipt .badge')).toHaveText(['已送达', '已拦截', '发送失败'])
   const saved: Task = await (await page.request.get('/api/tasks/' + id)).json()
   const scheduled = saved.events.find(event => event.action === 'SCHEDULE')
+  expect(scheduled).toMatchObject({ actor: 'AUTHOR' })
   expect(Date.parse(scheduled!.note)).toBe(due)
   const dispatched = saved.events.filter(event => event.action === 'DISPATCH')
   expect(dispatched).toHaveLength(1)
+  expect(dispatched[0]).toMatchObject({ actor: 'SYSTEM' })
   expect(Date.parse(dispatched[0].at)).toBeGreaterThanOrEqual(due)
+  await page.getByRole('button', { name: '操作记录', exact: true }).click()
+  await expect(page.locator('.timeline .event-actor').last()).toHaveText('系统调度')
 })

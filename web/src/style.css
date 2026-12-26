@@ -148,6 +148,9 @@ main { margin-left: var(--side) }
 }
 .topbar strong { font-weight: 550; color: #4a5771; letter-spacing: .25px }
 .tools { margin-left: auto; gap: 6px }
+.tools .actor-picker { margin-right: 7px }
+.actor-hint { color: #495684; font-size: 13px; line-height: 1.65 }
+.workspace > .actor-hint { margin: -8px 0 18px }
 .mode { color: #566580; font-size: 13px; gap: 9px; padding-right: 20px; margin-right: 7px; border-right: 1px solid var(--line) }
 .mode i { width: 7px; height: 7px; border-radius: 50%; background: #14b88a; box-shadow: 0 0 0 4px #e6faf4 }
 .workspace { max-width: 1480px; padding: 32px var(--gutter) 40px; margin: auto }
@@ -347,6 +350,9 @@ tbody tr:hover .task-title strong { color: var(--accent) }
   .task-open button { position: absolute; inset: 0; color: transparent; opacity: 0 }
   .task-open button:focus-visible { opacity: 1; outline-offset: -3px }
 }
+@media (max-width: 610px) {
+  .tools .mode { display: none }
+}
 @media (max-width: 485px) {
   :root { --gutter: 13px }
   .workspace { padding-top: 18px }
@@ -356,6 +362,9 @@ tbody tr:hover .task-title strong { color: var(--accent) }
   .mode { font-size: 11px; border: 0; margin: 0; padding-right: 6px; gap: 6px }
   .mode i { box-shadow: none }
   .tools .icon-btn { width: 28px }
+  .tools .actor-picker { margin-right: 2px }
+  .topbar strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .topbar .mobile { flex-shrink: 0 }
   .search { flex-basis: 100% }
   .filters select { flex: 1; min-width: 0 }
   .metric { padding: 12px 13px }

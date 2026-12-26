@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.relaydesk.domain.Action.*;
+import static io.relaydesk.domain.Actor.*;
 import static io.relaydesk.domain.ReceiptStatus.*;
 import static io.relaydesk.domain.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -19,11 +20,20 @@ class TaskTest {
             "demo-999", "demo-013", "demo-010", "demo-001", "demo-099", " demo-999 ", "demo-013");
 
     private static Task draft() {
-        return Task.create("job1", " 模拟任务 ", TEMPLATE, TARGETS, START);
+        return Task.create("job1", " 模拟任务 ", TEMPLATE, TARGETS, START, AUTHOR);
+    }
+
+    private static Actor actorFor(Task task, Action action) {
+        return switch (action) {
+            case APPROVE -> REVIEWER;
+            case CONFIRM -> VERIFIER;
+            case REJECT -> task.status() == REVIEW ? VERIFIER : REVIEWER;
+            default -> AUTHOR;
+        };
     }
 
     private static Task advance(Task task, Action action) {
-        return task.apply(action, task.version(), " 测试意见 ", task.updatedAt().plusSeconds(1));
+        return task.apply(action, task.version(), " 测试意见 ", task.updatedAt().plusSeconds(1), actorFor(task, action));
     }
 
     @Test
@@ -38,7 +48,7 @@ class TaskTest {
         assertEquals(1L, task.version());
         assertEquals(START, task.createdAt());
         assertEquals(START, task.updatedAt());
-        assertEquals(List.of(new Event(CREATE, START, "")), task.events());
+        assertEquals(List.of(new Event(CREATE, START, "", AUTHOR)), task.events());
         assertEquals(List.of(
                 new Receipt("demo-999", WAITING),
                 new Receipt("demo-013", BLOCKED),
@@ -57,7 +67,7 @@ class TaskTest {
         checkTransitions(pending, Map.of(APPROVE, REVIEW, REJECT, REJECTED, CANCEL, CANCELLED));
         checkTransitions(review, Map.of(CONFIRM, APPROVED, REJECT, REJECTED, CANCEL, CANCELLED));
         checkTransitions(approved, Map.of(DISPATCH, COMPLETED, CANCEL, CANCELLED));
-        checkTransitions(approved.schedule(4, START.plusSeconds(60), START.plusSeconds(4)),
+        checkTransitions(approved.schedule(4, START.plusSeconds(60), START.plusSeconds(4), AUTHOR),
                 Map.of(UNSCHEDULE, APPROVED, CANCEL, CANCELLED));
         checkTransitions(advance(approved, DISPATCH), Map.of());
         checkTransitions(advance(pending, REJECT), Map.of());
@@ -78,7 +88,7 @@ class TaskTest {
                 assertEquals(START, after.createdAt(), transition);
                 assertEquals(before.updatedAt().plusSeconds(1), after.updatedAt(), transition);
                 var history = new ArrayList<>(before.events());
-                history.add(new Event(action, after.updatedAt(), "测试意见"));
+                history.add(new Event(action, after.updatedAt(), "测试意见", actorFor(before, action)));
                 assertEquals(history, after.events(), transition);
                 if (action == REJECT || action == CANCEL) {
                     assertEquals(List.of(
@@ -99,37 +109,39 @@ class TaskTest {
         Task original = draft();
         Template renamed = new Template(TEMPLATE.id(), "新版", Channel.EMAIL, "新正文");
         Instant saved = START.plusSeconds(5);
-        Task edited = original.edit(1, " 更新的标题 ", renamed, TARGETS, saved);
+        Task edited = original.edit(1, " 更新的标题 ", renamed, TARGETS, saved, AUTHOR);
         assertEquals("更新的标题", edited.title());
         assertEquals("模拟任务", original.title());
         assertEquals(TEMPLATE.channel(), edited.channel());
         assertEquals(TEMPLATE.content(), edited.content());
-        assertEquals(List.of(original.events().get(0), new Event(EDIT, saved, "已修改任务名称")), edited.events());
+        assertEquals(List.of(original.events().get(0), new Event(EDIT, saved, "已修改任务名称", AUTHOR)), edited.events());
         assertEquals(saved, edited.updatedAt());
-        assertSame(edited, edited.edit(2, edited.title(), renamed, TARGETS, saved.plusSeconds(5)));
-        assertThrows(IllegalStateException.class, () -> edited.edit(1, edited.title(), renamed, TARGETS, saved));
+        assertSame(edited, edited.edit(2, edited.title(), renamed, TARGETS, saved.plusSeconds(5), AUTHOR));
+        assertThrows(IllegalStateException.class, () -> edited.edit(1, edited.title(), renamed, TARGETS, saved, AUTHOR));
     }
 
     @Test
     void editsEnforceDraftAndRecipientRulesEvenWhenTheTitleIsUnchanged() {
         Task original = draft();
         assertThrows(IllegalArgumentException.class,
-                () -> original.edit(1, original.title(), TEMPLATE, List.of("demo-099"), START));
+                () -> original.edit(1, original.title(), TEMPLATE, List.of("demo-099"), START, AUTHOR));
         assertThrows(IllegalArgumentException.class,
-                () -> original.edit(1, original.title(), TEMPLATE, List.of("demo-000"), START));
+                () -> original.edit(1, original.title(), TEMPLATE, List.of("demo-000"), START, AUTHOR));
         Task cancelled = advance(original, CANCEL);
         assertThrows(IllegalStateException.class,
-                () -> cancelled.edit(cancelled.version(), "新的标题", TEMPLATE, TARGETS, START));
+                () -> cancelled.edit(cancelled.version(), "新的标题", TEMPLATE, TARGETS, START, AUTHOR));
     }
 
     @Test
     void dispatchOnlyChangesWaitingReceiptsAndRecordsOneEventPerStep() {
         Task approved = advance(advance(advance(draft(), SUBMIT), APPROVE), CONFIRM);
-        Task completed = approved.apply(DISPATCH, 4L, null, START.plusSeconds(4));
+        Task completed = approved.apply(DISPATCH, 4L, null, START.plusSeconds(4), AUTHOR);
         assertEquals(COMPLETED, completed.status());
         assertEquals(5L, completed.version());
         assertEquals(List.of(CREATE, SUBMIT, APPROVE, CONFIRM, DISPATCH),
                 completed.events().stream().map(Event::action).toList());
+        assertEquals(List.of(AUTHOR, AUTHOR, REVIEWER, VERIFIER, AUTHOR),
+                completed.events().stream().map(Event::actor).toList());
         assertEquals("", completed.events().get(4).note());
         assertEquals(List.of(
                 new Receipt("demo-999", DELIVERED),
@@ -143,10 +155,28 @@ class TaskTest {
     }
 
     @Test
+    void approvalAndRejectionBothRequireAnIndependentReviewerForEachStage() {
+        Task pending = advance(draft(), SUBMIT);
+        Instant first = START.plusSeconds(2);
+        Instant second = START.plusSeconds(3);
+        for (Actor actor : List.of(AUTHOR, VERIFIER)) {
+            assertThrows(Actor.Forbidden.class, () -> pending.apply(APPROVE, 2, null, first, actor));
+            assertThrows(Actor.Forbidden.class, () -> pending.apply(REJECT, 2, "核对名单", first, actor));
+        }
+        assertEquals(REJECTED, pending.apply(REJECT, 2, "核对名单", first, ADMIN).status());
+        Task reviewedByAdmin = pending.apply(APPROVE, 2, null, first, ADMIN);
+        assertThrows(Actor.Forbidden.class, () -> reviewedByAdmin.apply(CONFIRM, 3, null, second, ADMIN));
+        assertThrows(Actor.Forbidden.class, () -> reviewedByAdmin.apply(REJECT, 3, "核对名单", second, ADMIN));
+        Task reviewedByReviewer = advance(pending, APPROVE);
+        assertEquals(APPROVED, reviewedByReviewer.apply(CONFIRM, 3, null, second, ADMIN).status());
+        assertEquals(REJECTED, reviewedByReviewer.apply(REJECT, 3, "核对名单", second, ADMIN).status());
+    }
+
+    @Test
     void rejectsBothStaleAndFutureVersionsWithoutChangingTask() {
         Task pending = advance(draft(), SUBMIT);
-        assertThrows(IllegalStateException.class, () -> pending.apply(APPROVE, 1, null, START));
-        assertThrows(IllegalStateException.class, () -> pending.apply(CANCEL, 3, null, START));
+        assertThrows(IllegalStateException.class, () -> pending.apply(APPROVE, 1, null, START, REVIEWER));
+        assertThrows(IllegalStateException.class, () -> pending.apply(CANCEL, 3, null, START, AUTHOR));
         assertEquals(advance(draft(), SUBMIT), pending);
         assertEquals(REVIEW, advance(pending, APPROVE).status());
     }
@@ -168,7 +198,7 @@ class TaskTest {
     @Test
     void revisionAfterSecondReviewRetainsAttributionButCannotInheritApproval() {
         Task rejected = advance(advance(advance(draft(), SUBMIT), APPROVE), REJECT);
-        Task revision = rejected.revise("rev1", rejected.version(), START.plusSeconds(5));
+        Task revision = rejected.revise("rev1", rejected.version(), START.plusSeconds(5), AUTHOR);
         assertEquals(rejected.id(), revision.revisionOf());
         assertEquals(draft().receipts(), revision.receipts());
         assertEquals(NOT_SENT, rejected.receipts().get(0).status());
@@ -176,13 +206,13 @@ class TaskTest {
         assertEquals(List.of(CREATE), revision.events().stream().map(Event::action).toList());
         assertThrows(IllegalStateException.class, () -> advance(revision, APPROVE));
         assertThrows(IllegalStateException.class, () -> advance(revision, DISPATCH));
-        Task edited = revision.edit(1, "补充截止时间", TEMPLATE, TARGETS, START.plusSeconds(6));
+        Task edited = revision.edit(1, "补充截止时间", TEMPLATE, TARGETS, START.plusSeconds(6), AUTHOR);
         Task pending = advance(edited, SUBMIT);
         assertEquals(PENDING, pending.status());
         assertEquals(rejected.id(), pending.revisionOf());
         assertNotEquals(pending.title(), rejected.title());
         Task done = advance(advance(advance(pending, APPROVE), CONFIRM), DISPATCH);
-        Task retry = done.retryDraft("retry1", done.version(), done.updatedAt().plusSeconds(1));
+        Task retry = done.retryDraft("retry1", done.version(), done.updatedAt().plusSeconds(1), AUTHOR);
         assertEquals(done.id(), retry.sourceTaskId());
         assertNull(retry.revisionOf());
     }
@@ -192,12 +222,12 @@ class TaskTest {
         Task approved = advance(advance(advance(draft(), SUBMIT), APPROVE), CONFIRM);
         Instant now = START.plusSeconds(4);
         Instant due = now.plusSeconds(15);
-        assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, now, now));
-        assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, null, now));
-        Task scheduled = approved.schedule(4, due, now);
+        assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, now, now, AUTHOR));
+        assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, null, now, AUTHOR));
+        Task scheduled = approved.schedule(4, due, now, AUTHOR);
         assertEquals(approved.receipts(), scheduled.receipts());
         assertThrows(IllegalStateException.class, () -> scheduled.dispatchDue(due.minusNanos(1)));
-        assertThrows(IllegalStateException.class, () -> scheduled.apply(DISPATCH, 5, null, due));
+        assertThrows(IllegalStateException.class, () -> scheduled.apply(DISPATCH, 5, null, due, AUTHOR));
         assertThrows(IllegalStateException.class, () -> advance(scheduled, CANCEL).dispatchDue(due));
         assertThrows(IllegalStateException.class, () -> advance(scheduled, UNSCHEDULE).dispatchDue(due));
         Task completed = scheduled.dispatchDue(due);
@@ -206,14 +236,16 @@ class TaskTest {
         assertEquals(advance(approved, DISPATCH).receipts(), completed.receipts());
         assertEquals(due, completed.updatedAt());
         assertEquals(due.toString(), completed.events().get(4).note());
+        assertEquals(AUTHOR, completed.events().get(4).actor());
+        assertEquals(SYSTEM, completed.events().get(5).actor());
         assertThrows(IllegalStateException.class, () -> completed.dispatchDue(due));
     }
 
     @Test
     void retryKeepsTheOriginalTemplateAndTruncatesOnlyAtCodePointBoundaries() {
-        Task task = Task.create("original", "📨".repeat(60), TEMPLATE, TARGETS, START);
+        Task task = Task.create("original", "📨".repeat(60), TEMPLATE, TARGETS, START, AUTHOR);
         for (Action action : List.of(SUBMIT, APPROVE, CONFIRM, DISPATCH)) task = advance(task, action);
-        Task retry = task.retryDraft("retry", task.version(), START.plusSeconds(5));
+        Task retry = task.retryDraft("retry", task.version(), START.plusSeconds(5), AUTHOR);
         assertEquals("重试 · " + "📨".repeat(55), retry.title());
         assertEquals(task.content(), retry.content());
         assertEquals(task.channel(), retry.channel());

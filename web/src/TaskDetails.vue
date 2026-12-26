@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowRight, CircleAlert, CircleCheck, Clock, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
+import ActorPicker from './ActorPicker.vue'
+import { actorNames, taskAccess, type Actor } from './actors'
 import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
 import {
@@ -18,6 +20,11 @@ const emit = defineEmits<{
   edit: [], close: [], conflict: [],
 }>()
 type Operation = Action | 'RETRY_DRAFT' | 'REVISION'
+const actor = defineModel<Actor>('actor', { required: true })
+const access = computed(() => taskAccess(props.task, actor.value))
+function allowed(action: Operation) {
+  return action === 'CANCEL' ? access.value.canCancel : access.value.canAct
+}
 const nextStep: Partial<Record<Stage, Action>> = {
   DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH', SCHEDULED: 'UNSCHEDULE',
 }
@@ -60,6 +67,11 @@ const noteCount = computed(() => Array.from(note.value.trim()).length)
 const error = ref('')
 const success = ref('')
 const stale = ref(false)
+watch(actor, () => {
+  note.value = ''
+  success.value = ''
+  if (!stale.value && !props.unverified) error.value = ''
+})
 watch(() => props.task, (task, previous) => {
   confirm.value = null
   note.value = ''
@@ -77,7 +89,7 @@ function preventHeldKey(event: KeyboardEvent) {
   }
 }
 function promptFor(action: Operation) {
-  if (confirm.value || busy.value || props.loading || stale.value || props.unverified) return
+  if (!allowed(action) || confirm.value || busy.value || props.loading || stale.value || props.unverified) return
   opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
   success.value = ''
   error.value = ''
@@ -117,7 +129,7 @@ async function reconcile(automatic: boolean) {
   } finally { busy.value = false }
 }
 async function run(action: Operation) {
-  if (busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
+  if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
   error.value = ''
   success.value = ''
   if (action === 'REJECT' && !hasVisibleReason(note.value)) { error.value = '请填写可见的驳回意见。'; return }
@@ -129,17 +141,19 @@ async function run(action: Operation) {
   busy.value = true
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
+    const version = props.task.version
     if (action === 'RETRY_DRAFT' || action === 'REVISION') {
       const revision = action === 'REVISION'
       if (!(revision ? canRevise.value : canRetry.value)) return
-      const draft = await request<Task>(path + (revision ? '/revision' : '/retry-draft'), { version: props.task.version })
+      const draft = await request<Task>(path + (revision ? '/revision' : '/retry-draft'), { actor: actor.value, body: { version } })
       emit('created', draft)
       return
     }
-    const version = props.task.version
     const task = action === 'SCHEDULE'
-      ? await request<Task>(path + '/schedule', { version, scheduledAt: scheduleIso.value })
-      : await request<Task>(path + '/actions', { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) })
+      ? await request<Task>(path + '/schedule', { actor: actor.value, body: { version, scheduledAt: scheduleIso.value } })
+      : await request<Task>(path + '/actions', {
+          actor: actor.value, body: { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) },
+        })
     if (!validSnapshot(task) || task.version <= version) throw new ApiError('任务响应异常', 0)
     success.value = eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
     tab.value = task.status === 'COMPLETED' ? 'receipts' : 'events'
@@ -171,13 +185,20 @@ async function run(action: Operation) {
 
 <template>
   <Panel title="任务详情" :busy="busy" @close="emit('close')">
+    <template #toolbar>
+      <ActorPicker v-model="actor" :disabled="!!confirm || busy || loading"/>
+    </template>
     <div class="detail">
       <div class="detail-title">
         <h2>{{ task.title }}</h2>
         <span v-if="unverified" class="badge PENDING">待核对</span>
         <span v-else :class="['badge',task.status]">{{ stages[task.status] }}</span>
       </div>
-      <p class="task-id">{{ task.id }}</p>
+      <div class="task-meta">
+        <p class="task-id">{{ task.id }}</p>
+        <span>仅供演示，无需登录</span>
+      </div>
+      <p v-if="!unverified && !stale && access.hint && (primary || canRetry || canRevise)" class="actor-hint">{{ access.hint }}</p>
       <div v-if="!unverified && task.status === 'SCHEDULED' && task.scheduledAt" class="schedule-info">
         <Clock :size="17"/>
         <div>计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time></div>
@@ -213,8 +234,10 @@ async function run(action: Operation) {
       <ol v-if="tab === 'events'" class="timeline">
         <li v-for="(event, i) in events" :key="i">
           <strong>{{ eventLabels[event.action] || event.action }}</strong>
+          <span class="event-actor">{{ actorNames[event.actor ?? 'LEGACY'] }}</span>
           <time :datetime="event.at">{{ localTime(event.at, true) }}</time>
           <p v-if="event.action === 'SCHEDULE' && event.note">计划于 {{ localTime(event.note, true) }}（本机时间）模拟发送。</p>
+          <p v-else-if="event.actor === 'SYSTEM' && event.action === 'DISPATCH'">系统按排期自动完成模拟投递。</p>
           <p v-else-if="event.note">{{ event.note }}</p>
         </li>
       </ol>
@@ -287,30 +310,31 @@ async function run(action: Operation) {
       <!-- Reserve the original hit area while the decision is pending, including on touch screens. -->
       <fieldset class="task-actions" :disabled="!!confirm || unverified" @keydown="preventHeldKey">
         <template v-if="primary && !stale">
-          <button class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
-          <button v-if="canEditDraft(task)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
+          <button v-if="access.canCancel" class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
+          <button v-if="canEditDraft(task, actor)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
             <Pencil/>编辑草稿
           </button>
-          <button v-if="canReject" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
-          <button v-if="task.status === 'APPROVED'" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
+          <button v-if="canReject && access.canAct" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
+          <button v-if="task.status === 'APPROVED' && access.canAct" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
             <Clock/>定时发送
           </button>
-          <button :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
+          <button v-if="access.canAct" :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
             {{ actionLabels[primary] }}
           </button>
+          <button v-else class="btn" :disabled="busy || loading" @click="emit('close')">关闭</button>
         </template>
         <template v-else>
           <button class="btn" @click="emit('close')">关闭</button>
           <button v-if="retryTask && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', retryTask.id)">
             查看重试任务 <ArrowRight/>
           </button>
-          <button v-else-if="canRetry && !stale" class="btn primary" :disabled="loading" @click="promptFor('RETRY_DRAFT')">
+          <button v-else-if="canRetry && access.canAct && !stale" class="btn primary" :disabled="loading" @click="promptFor('RETRY_DRAFT')">
             <RotateCcw/>重试失败项
           </button>
           <button v-else-if="revisionTask && task.status === 'REJECTED' && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', revisionTask.id)">
             查看修订任务 <ArrowRight/>
           </button>
-          <button v-else-if="canRevise && !stale" class="btn primary" :disabled="loading" @click="promptFor('REVISION')">
+          <button v-else-if="canRevise && access.canAct && !stale" class="btn primary" :disabled="loading" @click="promptFor('REVISION')">
             <Pencil/>修订草稿
           </button>
         </template>

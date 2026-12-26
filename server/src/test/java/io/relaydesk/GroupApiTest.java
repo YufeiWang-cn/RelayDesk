@@ -1,6 +1,7 @@
 package io.relaydesk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.RecipientGroup;
 import io.relaydesk.domain.Task;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static io.relaydesk.domain.Actor.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.not;
@@ -32,9 +34,31 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class GroupApiTest {
     private static final String GROUPS = "/api/groups";
     private static final String GROUP = GROUPS + "/{id}";
+    private static final String ACTOR = "X-Relay-Actor";
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
+
+    @Test
+    void onlyAuthorsAndAdminsCanMaintainSharedGroups() throws Exception {
+        var creation = Map.of("name", "共享名单", "recipients", ONE);
+        error(mvc.perform(post(GROUPS).contentType(APPLICATION_JSON).content(json.writeValueAsBytes(creation))), 403);
+        for (Actor actor : List.of(REVIEWER, VERIFIER, SYSTEM, LEGACY)) {
+            error(sendAs(actor, post(GROUPS), creation), 403);
+        }
+        RecipientGroup group = read(sendAs(ADMIN, post(GROUPS), creation), 201, RecipientGroup.class);
+        var replacement = Map.of("version", group.version(), "recipients", List.of("demo-002"));
+        for (Actor actor : List.of(REVIEWER, VERIFIER)) {
+            error(sendAs(actor, put(GROUP, group.id()), replacement), 403);
+            error(mvc.perform(delete(GROUP, group.id()).header(ACTOR, actor.name()).param("version", "1")), 403);
+        }
+        assertThat(groups()).contains(group);
+        RecipientGroup shared = read(update(group, List.of("demo-003")), 200, RecipientGroup.class);
+        RecipientGroup updated = read(sendAs(ADMIN, put(GROUP, group.id()),
+                Map.of("version", shared.version(), "recipients", ONE)), 200, RecipientGroup.class);
+        assertThat(read(mvc.perform(delete(GROUP, updated.id()).header(ACTOR, ADMIN.name())
+                .param("version", String.valueOf(updated.version()))), 200, RecipientGroup.class)).isEqualTo(updated);
+    }
 
     @Test
     void groupsNormalizeNamesAndRecipientsAndSupportVersionedUpdatesAndDeletion() throws Exception {
@@ -80,11 +104,11 @@ class GroupApiTest {
         assertThat(group.recipients()).isEqualTo(ONE);
         error(update(group, List.of("demo-099")), 400);
         error(send(put(GROUP, group.id()), Map.of("recipients", ONE)), 400);
-        error(mvc.perform(delete(GROUP, group.id())), 400);
+        error(mvc.perform(delete(GROUP, group.id()).header(ACTOR, AUTHOR.name())), 400);
         for (String invalid : List.of("0", "-1", "1.5", "9999999999999999999")) {
-            error(mvc.perform(delete(GROUP, group.id()).param("version", invalid)), 400);
+            error(mvc.perform(delete(GROUP, group.id()).header(ACTOR, AUTHOR.name()).param("version", invalid)), 400);
         }
-        error(mvc.perform(delete(GROUP, group.id()).param("version", "1", "2")), 400);
+        error(mvc.perform(delete(GROUP, group.id()).header(ACTOR, AUTHOR.name()).param("version", "1", "2")), 400);
         assertThat(groups()).contains(group);
     }
 
@@ -140,11 +164,17 @@ class GroupApiTest {
     }
 
     private ResultActions remove(RecipientGroup group) throws Exception {
-        return mvc.perform(delete(GROUP, group.id()).param("version", String.valueOf(group.version())));
+        return mvc.perform(delete(GROUP, group.id()).header(ACTOR, AUTHOR.name())
+                .param("version", String.valueOf(group.version())));
     }
 
     private ResultActions send(MockHttpServletRequestBuilder request, Object body) throws Exception {
-        return mvc.perform(request.contentType(APPLICATION_JSON).content(json.writeValueAsBytes(body)));
+        return sendAs(AUTHOR, request, body);
+    }
+
+    private ResultActions sendAs(Actor actor, MockHttpServletRequestBuilder request, Object body) throws Exception {
+        return mvc.perform(request.header(ACTOR, actor.name()).contentType(APPLICATION_JSON)
+                .content(json.writeValueAsBytes(body)));
     }
 
     private <T> T read(ResultActions result, int code, Class<T> type) throws Exception {

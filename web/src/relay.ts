@@ -1,4 +1,5 @@
 import { Mail, MessageSquare, MessagesSquare } from '@lucide/vue'
+import { taskAccess, type Actor, type EventActor } from './actors'
 
 export const channels = {
   SMS: { name: '短信', icon: MessageSquare },
@@ -52,10 +53,10 @@ export interface Task {
   createdAt: string
   updatedAt: string
   receipts: { recipient: string, status: ReceiptStatus }[]
-  events: { action: string, at: string, note: string }[]
+  events: { action: string, at: string, note: string, actor?: EventActor }[]
 }
-export function canEditDraft(task: Task) {
-  return task.status === 'DRAFT' && !task.sourceTaskId
+export function canEditDraft(task: Task, actor: Actor) {
+  return task.status === 'DRAFT' && !task.sourceTaskId && taskAccess(task, actor).canAct
 }
 export function hasVisibleReason(text: string) {
   return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text.replace(/[\u115f\u1160\u2800\u3164\uffa0]/gu, ''))
@@ -88,18 +89,20 @@ export class ApiError extends Error {
     this.status = status
   }
 }
-export async function request<T>(path: string, body?: unknown, key?: string, method?: 'PUT' | 'DELETE'): Promise<T> {
+type WriteRequest = { actor: Actor, method?: 'POST' | 'PUT' | 'DELETE', body?: unknown, key?: string }
+export async function request<T>(path: string, write?: WriteRequest): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
     const response = await fetch('/api/' + path, {
-      method: method ?? (body === undefined ? 'GET' : 'POST'),
+      method: write ? write.method ?? 'POST' : 'GET',
       headers: {
         Accept: 'application/json',
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        ...(key ? { 'Idempotency-Key': key } : {}),
+        ...(write ? { 'X-Relay-Actor': write.actor } : {}),
+        ...(write?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(write?.key ? { 'Idempotency-Key': write.key } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: write?.body === undefined ? undefined : JSON.stringify(write.body),
       signal: controller.signal,
       cache: 'no-store',
     })

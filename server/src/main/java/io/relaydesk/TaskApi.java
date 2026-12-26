@@ -2,6 +2,7 @@ package io.relaydesk;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.Task;
 import io.relaydesk.domain.Template;
 import java.time.Clock;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -58,7 +60,9 @@ class TaskApi {
 
     @PostMapping("/tasks")
     ResponseEntity<Task> create(@RequestHeader(value = "Idempotency-Key", required = false) String key,
-                                @RequestBody CreateTask request) {
+                                @RequestBody CreateTask request, @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
+        Actor.requireAuthor(actor);
         if (key == null || !KEY.matcher(key).matches()) {
             throw new IllegalArgumentException("请提供有效的 Idempotency-Key 请求标识");
         }
@@ -66,39 +70,50 @@ class TaskApi {
         TaskStore.Saved result = store.replay(key, body).orElseGet(() -> {
             Template template = TemplateCatalog.require(request.templateId());
             Task task = Task.create(UUID.randomUUID().toString(), request.title(), template,
-                    request.recipients(), clock.instant());
+                    request.recipients(), clock.instant(), actor);
             return store.insert(key, body, task);
         });
+        // Check both ordinary replays and concurrent inserts, without changing historical request keys.
+        if (result.task().owner() != actor) {
+            throw new IllegalStateException("请求标识已由其他创建人使用");
+        }
         return saved(result);
     }
 
     @PostMapping("/tasks/{id}/edit")
-    Task edit(@PathVariable String id, @RequestBody EditTask request) {
+    Task edit(@PathVariable String id, @RequestBody EditTask request, @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
         requireVersion(request.version());
         Task current = store.get(id);
         // A saved draft can outlive its entry in the template catalog.
         Template template = current.templateId().equals(request.templateId())
                 ? new Template(current.templateId(), current.templateId(), current.channel(), current.content())
                 : TemplateCatalog.require(request.templateId());
-        Task next = current.edit(request.version(), request.title(), template, request.recipients(), clock.instant());
+        Task next = current.edit(request.version(), request.title(), template, request.recipients(), clock.instant(), actor);
         return next == current ? current : store.replace(next, request.version());
     }
 
     @PostMapping("/tasks/{id}/retry-draft")
-    ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody SourceVersion request) {
-        return derive(id, request, "retry:", source ->
-                source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant()));
+    ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody SourceVersion request,
+                                    @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
+        return derive(id, request, "retry:", actor, source ->
+                source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant(), actor));
     }
 
     @PostMapping("/tasks/{id}/revision")
-    ResponseEntity<Task> revise(@PathVariable String id, @RequestBody SourceVersion request) {
-        return derive(id, request, "revision:", source ->
-                source.revise(UUID.randomUUID().toString(), request.version(), clock.instant()));
+    ResponseEntity<Task> revise(@PathVariable String id, @RequestBody SourceVersion request,
+                                @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
+        return derive(id, request, "revision:", actor, source ->
+                source.revise(UUID.randomUUID().toString(), request.version(), clock.instant(), actor));
     }
 
-    private ResponseEntity<Task> derive(String id, SourceVersion request, String prefix, Function<Task, Task> create) {
+    private ResponseEntity<Task> derive(String id, SourceVersion request, String prefix, Actor actor,
+                                        Function<Task, Task> create) {
         requireVersion(request.version());
         Task source = store.get(id);
+        source.requireOwner(actor);
         // HTTP request keys cannot contain a colon. Preserve the existing retry namespace.
         String key = prefix + source.id();
         String body = store.write(request);
@@ -110,7 +125,8 @@ class TaskApi {
     }
 
     @PostMapping("/tasks/{id}/schedule")
-    Task schedule(@PathVariable String id, @RequestBody ScheduleTask request) {
+    Task schedule(@PathVariable String id, @RequestBody ScheduleTask request, @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
         requireVersion(request.version());
         Instant due;
         try {
@@ -122,14 +138,15 @@ class TaskApi {
         if (!due.isBefore(SCHEDULE_LIMIT)) {
             throw new IllegalArgumentException("计划发送时间的 UTC 年份不能超过 9999");
         }
-        Task scheduled = store.get(id).schedule(request.version(), due, clock.instant());
+        Task scheduled = store.get(id).schedule(request.version(), due, clock.instant(), actor);
         return store.replace(scheduled, request.version());
     }
 
     @PostMapping("/tasks/{id}/actions")
-    Task act(@PathVariable String id, @RequestBody ChangeTask request) {
+    Task act(@PathVariable String id, @RequestBody ChangeTask request, @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
         requireVersion(request.version());
-        Task next = store.get(id).apply(request.action(), request.version(), request.noteText(), clock.instant());
+        Task next = store.get(id).apply(request.action(), request.version(), request.noteText(), clock.instant(), actor);
         return store.replace(next, request.version());
     }
 

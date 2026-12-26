@@ -2,18 +2,34 @@
 
 服务默认监听 `http://127.0.0.1:8080`。示例使用 Bash 和 curl。服务生成任务编号和操作时间，返回的时间统一为 UTC。定时发送时由客户端提供带时区偏移的计划时间。
 
+## 演示身份与事件记录
+
+所有写请求必须包含一个 `X-Relay-Actor` 请求头。GET 查询和 CSV 下载可直接使用。身份来自本机预设的四个选项，切换身份用于演练职责分离，无法证明请求者的真实身份。
+
+| 请求头取值 | 权限 |
+| --- | --- |
+| `AUTHOR` | 创建任务、维护分组，操作本人创建的任务 |
+| `REVIEWER` | 在 `PENDING` 执行 `APPROVE` 或 `REJECT` |
+| `VERIFIER` | 在 `REVIEW` 执行 `CONFIRM` 或 `REJECT` |
+| `ADMIN` | 可创建任务、维护分组和操作本人任务，可取消任一非终态任务，也可为其他人创建的任务承担一个审核阶段 |
+
+任务创建人不得审核自己的任务。参与初审的身份不能再复核或驳回同一任务。管理员也受这两条规则约束。编辑、提交、手动投递、设置或撤销排期、派生重试与修订草稿都要求使用原创建身份。
+
+每次任务操作在 `events[].actor` 记录执行身份。定时触发的 `DISPATCH` 由服务端写入 `SYSTEM`，以此区分手动和自动投递。旧事件缺失身份时返回 `LEGACY`，旧任务交由 `AUTHOR` 继续管理，旧事件保持原样。客户端不得用 `SYSTEM` 或 `LEGACY` 提交动作。
+
 ## 1. 查看模板，创建草稿
 
 ```sh
 base=http://127.0.0.1:8080/api
 curl -sS "$base/templates"
 curl -i "$base/tasks" \
+  -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: demo-arrival-1' \
   -d '{"title":"周末到站提醒","templateId":"arrival","recipients":["demo-001","demo-010","demo-013","demo-001"]}'
 ```
 
-首次返回 `201`，状态为 `DRAFT`，版本为 1。相同请求标识和相同字段值重试返回 `200` 和原任务的最新快照。修改标题或收件人顺序后复用标识会得到 `409`。新任务需换一个标识。
+首次返回 `201`，状态为 `DRAFT`，版本为 1。同一创建身份使用相同请求标识和字段值重试，返回 `200` 和原任务的最新快照。更换创建身份、修改标题或改变收件人顺序后复用标识会得到 `409`。新任务需换一个标识。
 
 - 请求标识为 1–80 个英文字母、数字、点、下划线或连字符。
 - 标题去除首尾空白后为 1–60 个 Unicode 码点。收件人数组含 1–100 项，先检查数量，再去除首尾空白并按首次出现顺序去重。
@@ -28,14 +44,15 @@ curl -i "$base/tasks" \
 id='替换为响应中的任务编号'
 act() {
   curl -sS "$base/tasks/$id/actions" \
+    -H "X-Relay-Actor: $3" \
     -H 'Content-Type: application/json' \
     -d "{\"action\":\"$1\",\"version\":$2}"
   echo
 }
-act SUBMIT 1
-act APPROVE 2
-act CONFIRM 3
-act DISPATCH 4
+act SUBMIT 1 AUTHOR
+act APPROVE 2 REVIEWER
+act CONFIRM 3 VERIFIER
+act DISPATCH 4 AUTHOR
 curl -sS "$base/tasks/$id"
 ```
 
@@ -63,7 +80,7 @@ curl -sS "$base/tasks/$id"
 
 - `GET /api/tasks` 按创建顺序从新到旧返回完整任务数组，适用于本地小数据集。
 - `GET /api/tasks/{id}` 返回单条任务及回执和事件。状态变更请求超时后，先读取详情再决定下一步。
-- 业务错误以 `{"message":"…"}` 返回。输入非法为 `400`，任务不存在为 `404`，状态、版本或幂等请求冲突为 `409`。并发操作时只有第一个版本匹配的更新生效。
+- 业务错误以 `{"message":"…"}` 返回。输入非法为 `400`，演示身份缺失、重复、无效或无权操作为 `403`，任务不存在为 `404`，状态、版本或幂等请求冲突为 `409`。并发操作时只有第一个版本匹配的更新生效。
 
 ## 5. 从失败回执创建重试草稿
 
@@ -71,6 +88,7 @@ curl -sS "$base/tasks/$id"
 
 ```sh
 curl -i "$base/tasks/$id/retry-draft" \
+  -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -d '{"version":5}'
 ```
@@ -88,6 +106,7 @@ curl -i "$base/tasks/$id/retry-draft" \
 ```sh
 id='替换为普通草稿编号'
 curl -i "$base/tasks/$id/edit" \
+  -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -d '{"version":1,"title":"本周阅读推荐","templateId":"weekly","recipients":["demo-001","demo-013"]}'
 ```
@@ -103,6 +122,7 @@ curl -i "$base/tasks/$id/edit" \
 ```sh
 curl -sS "$base/tasks/RD-1002"
 curl -i "$base/tasks/RD-1002/revision" \
+  -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -d '{"version":3}'
 ```
@@ -139,6 +159,7 @@ curl -fsS -D - "$base/tasks/RD-1006/receipts.csv?status=FAILED" \
 
 ```sh
 curl -i "$base/groups" \
+  -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -d '{"name":"周末活动","recipients":["demo-002","demo-013","demo-002"]}'
 curl -sS "$base/groups"
@@ -157,10 +178,11 @@ curl -sS "$base/groups"
 
 ## 10. 设置与撤销定时发送
 
-用新的请求标识创建一份任务，按第 2 节执行到 `act CONFIRM 3`，先保留在 `APPROVED`。将下面的时间替换为未来时刻，使用当前版本号请求 `POST /api/tasks/{id}/schedule`。
+用新的请求标识创建一份任务，按第 2 节执行到 `act CONFIRM 3 VERIFIER`，先保留在 `APPROVED`。将下面的时间替换为未来时刻，使用当前版本号请求 `POST /api/tasks/{id}/schedule`。
 
 ```sh
 curl -i "$base/tasks/$id/schedule" \
+  -H 'X-Relay-Actor: AUTHOR' \
   -H 'Content-Type: application/json' \
   -d '{"version":4,"scheduledAt":"2030-05-01T10:30:00+08:00"}'
 curl -sS "$base/tasks/$id"
@@ -168,8 +190,8 @@ curl -sS "$base/tasks/$id"
 
 成功返回 `200`、版本 5 和状态 `SCHEDULED`。示例中的 `scheduledAt` 转换为 `2030-05-01T02:30:00Z`，`SCHEDULE` 事件的 `note` 保留该计划时间。此时回执不变。服务到期后模拟投递，写入一条 `DISPATCH` 事件，状态变为 `COMPLETED`，清空 `scheduledAt`。投递结果以该次更新后的回执为准。
 
-- **撤销排期**可执行 `act UNSCHEDULE 5`。任务返回 `APPROVED`，保留复核结果。再次排期或手动投递时使用新版本。
-- **终止任务**可在已排期时执行 `act CANCEL 5`。任务进入 `CANCELLED`。撤销和终止均清空计划时间，历史事件仍可查询。
+- **撤销排期**可执行 `act UNSCHEDULE 5 AUTHOR`。任务返回 `APPROVED`，保留复核结果。再次排期或手动投递时使用新版本。
+- **终止任务**可在已排期时执行 `act CANCEL 5 AUTHOR`。任务进入 `CANCELLED`。撤销和终止均清空计划时间，历史事件仍可查询。
 - **时间校验**要求 ISO 8601 字符串包含 `Z` 或明确的 UTC 偏移，晚于服务端当前时间，UTC 年份不超过 9999。无效输入或向 `/actions` 提交 `SCHEDULE` 返回 `400`。
 - **并发冲突**返回 `409`。未通过复核、重复排期或向已排期任务手动提交 `DISPATCH` 也返回 `409`。发生超时或冲突时，请先查询任务当前状态与版本。
 

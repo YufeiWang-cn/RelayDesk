@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import static io.relaydesk.domain.Actor.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskValidationTest {
@@ -16,7 +17,7 @@ class TaskValidationTest {
     private static final List<String> ONE = List.of("demo-001");
 
     private static Task create(String title, List<String> recipients) {
-        return Task.create("job2", title, TEMPLATE, recipients, NOW);
+        return Task.create("job2", title, TEMPLATE, recipients, NOW, AUTHOR);
     }
 
     @Test
@@ -62,33 +63,34 @@ class TaskValidationTest {
 
     @Test
     void rejectionNeedsTrimmedReasonAtEitherReviewStage() {
-        Task pending = create("任务", ONE).apply(Action.SUBMIT, 1, null, NOW);
-        Task review = pending.apply(Action.APPROVE, 2, null, NOW);
+        Task pending = create("任务", ONE).apply(Action.SUBMIT, 1, null, NOW, AUTHOR);
+        Task review = pending.apply(Action.APPROVE, 2, null, NOW, REVIEWER);
         String limit = "意".repeat(199) + "📨";
         for (Task task : List.of(pending, review)) {
+            Actor actor = task.status() == Status.PENDING ? REVIEWER : VERIFIER;
             for (String invalid : Arrays.asList(null, "", "\t \n", "\u00A0\u202F\u3000", "\u200B\u200D\uFEFF",
                     "\u2060\u202E\u00AD", "\u0301\uFE0F", "\u115F\u1160\u2800\u3164\uFFA0", limit + "字")) {
                 assertThrows(IllegalArgumentException.class,
-                        () -> task.apply(Action.REJECT, task.version(), invalid, NOW));
+                        () -> task.apply(Action.REJECT, task.version(), invalid, NOW, actor));
             }
             for (String valid : List.of("退", "👩‍💻", "请核对\n收件人", limit)) {
-                Task rejected = task.apply(Action.REJECT, task.version(), "\u00A0 " + valid + " \uFEFF", NOW);
+                Task rejected = task.apply(Action.REJECT, task.version(), "\u00A0 " + valid + " \uFEFF", NOW, actor);
                 assertEquals(Status.REJECTED, rejected.status());
                 assertEquals(valid, rejected.events().get(rejected.events().size() - 1).note());
             }
         }
-        assertThrows(IllegalArgumentException.class, () -> review.apply(Action.CONFIRM, 3, limit + "字", NOW));
+        assertThrows(IllegalArgumentException.class, () -> review.apply(Action.CONFIRM, 3, limit + "字", NOW, VERIFIER));
     }
 
     @Test
     void missingRequiredFieldsUseDomainValidationErrors() {
         assertThrows(IllegalArgumentException.class, () -> new Template("t3", "模板", Channel.RCS, " "));
         assertThrows(IllegalArgumentException.class, () -> new Template("t3", "模板", null, "消息"));
-        assertThrows(IllegalArgumentException.class, () -> Task.create("", "任务", TEMPLATE, ONE, NOW));
-        assertThrows(IllegalArgumentException.class, () -> Task.create("job2", "任务", null, ONE, NOW));
-        assertThrows(IllegalArgumentException.class, () -> Task.create("job2", "任务", TEMPLATE, ONE, null));
+        assertThrows(IllegalArgumentException.class, () -> Task.create("", "任务", TEMPLATE, ONE, NOW, AUTHOR));
+        assertThrows(IllegalArgumentException.class, () -> Task.create("job2", "任务", null, ONE, NOW, AUTHOR));
+        assertThrows(IllegalArgumentException.class, () -> Task.create("job2", "任务", TEMPLATE, ONE, null, AUTHOR));
         Task draft = create("任务", ONE);
-        assertThrows(IllegalArgumentException.class, () -> draft.apply(null, 1, null, NOW));
-        assertThrows(IllegalArgumentException.class, () -> draft.apply(Action.SUBMIT, 1, null, null));
+        assertThrows(IllegalArgumentException.class, () -> draft.apply(null, 1, null, NOW, AUTHOR));
+        assertThrows(IllegalArgumentException.class, () -> draft.apply(Action.SUBMIT, 1, null, null, AUTHOR));
     }
 }

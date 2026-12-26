@@ -1,9 +1,12 @@
+import type { Actor } from './actors'
+
 // One entry per unacknowledged create. Keep no draft fields in browser storage.
 const memory = new Map<string, string>()
 const prefix = 'relaydesk.pending-create.v1.'
 
-export async function beginDraftRequest(body: { title: string, templateId: string, recipients: string[] }) {
-  const bytes = new TextEncoder().encode(JSON.stringify(body))
+export async function beginDraftRequest(actor: Actor, body: { title: string, templateId: string, recipients: string[] }) {
+  // Keep the original AUTHOR namespace so pre-upgrade retries can still be reconciled.
+  const bytes = new TextEncoder().encode(JSON.stringify(actor === 'AUTHOR' ? body : [actor, body]))
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   const slot = prefix + Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
   let key = memory.get(slot)

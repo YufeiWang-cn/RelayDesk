@@ -4,12 +4,13 @@ import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
+import { canCreate, type Actor } from './actors'
 import { beginDraftRequest, finishDraftRequest } from './pendingDraft'
 import { ApiError, canEditDraft, channels, recipientStats, rejectionReason, request, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
-  draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
+  actor: Actor, draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
 const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
@@ -41,7 +42,8 @@ const busy = ref(false)
 const stale = ref(false)
 const error = ref('')
 async function submit() {
-  if (busy.value || managingGroup.value || stale.value || (original && !canEditDraft(original))) return
+  const actor = props.actor
+  if (busy.value || managingGroup.value || stale.value || !canCreate(actor) || (original && !canEditDraft(original, actor))) return
   error.value = ''
   if (!title.value.trim()) { error.value = '请填写任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
@@ -54,24 +56,24 @@ async function submit() {
   try {
     if (original) {
       const task = await request<Task>('tasks/' + encodeURIComponent(original.id) + '/edit', {
-        ...body, version: original.version,
+        actor, body: { ...body, version: original.version },
       })
       emit('edited', task)
       return
     }
-    pending = await beginDraftRequest(body)
-    const task = await request<Task>('tasks', body, pending.key)
+    pending = await beginDraftRequest(actor, body)
+    const task = await request<Task>('tasks', { actor, body, key: pending.key })
     if (!task?.id) throw new ApiError('未收到有效的任务编号。', 0)
     finishDraftRequest(pending)
     emit('created', task)
   } catch (e) {
     error.value = (e as Error).message
     if (pending) {
-      if (e instanceof ApiError && (e.status === 400 || e.status === 409)) {
+      if (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409)) {
         finishDraftRequest(pending)
       } else {
         error.value = '创建结果未确认，请保持内容不变，点击「创建草稿」重试。' +
-          (pending.persisted ? '本标签页刷新后以相同内容重试也会复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
+          (pending.persisted ? '本标签页刷新后，使用相同身份和内容重试可复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
       }
     }
     if (e instanceof ApiError && e.status === 409) {
@@ -114,7 +116,7 @@ async function submit() {
         </p>
       </fieldset>
     </form>
-    <RecipientGroups :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
+    <RecipientGroups v-if="canCreate(actor)" :actor="actor" :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
       @append="recipients = $event.join(', '); error = ''"/>
     <template #footer>
       <div v-if="error" class="notice error" role="alert"><CircleAlert/>{{ error }}</div>

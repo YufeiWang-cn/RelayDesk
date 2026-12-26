@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
+import { actorHeaders, advanceTask, createDraft } from './actors'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const metric = (page: Page, name: string) => page.locator('[data-metric="' + name + '"]')
@@ -43,37 +44,26 @@ test('the initial report excludes blocked recipients and drills down to the orig
   await expect(metric(page, 'remaining')).toHaveText('16')
 })
 
-async function advance(page: Page, task: Task) {
-  for (const action of ['SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH']) {
-    const response = await page.request.post('/api/tasks/' + task.id + '/actions', {
-      data: { action, version: task.version },
-    })
-    expect(response.status()).toBe(200)
-    task = await response.json()
-  }
-  return task
-}
-
 async function send(page: Page, key: string, recipients: string[]) {
-  const response = await page.request.post('/api/tasks', {
-    headers: { 'Idempotency-Key': key },
-    data: { title: '独立分析样例', templateId: 'exhibition', recipients },
+  const draft = await createDraft(page.request, key, {
+    title: '独立分析样例', templateId: 'exhibition', recipients,
   })
-  expect(response.status()).toBe(201)
-  return advance(page, await response.json())
+  return advanceTask(page.request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
 }
 
 test('only delivered retries recover a failure on the matching original task', async ({ page }) => {
   const first = await send(page, 'report-first', ['demo-001', 'demo-010', 'demo-013', 'demo-020'])
   const second = await send(page, 'report-second', ['demo-010'])
-  const response = await page.request.post('/api/tasks/' + first.id + '/retry-draft', { data: { version: first.version } })
+  const response = await page.request.post('/api/tasks/' + first.id + '/retry-draft', {
+    headers: actorHeaders('AUTHOR'), data: { version: first.version },
+  })
   expect(response.status()).toBe(201)
   const retry: Task = await response.json()
   await showReport(page, task => [first.id, second.id, retry.id].includes(task.id))
   await button(page, '筛选富媒体消息').click()
   await expect(metric(page, 'remaining')).toHaveText('3')
   await expect(metric(page, 'recovered')).toHaveText('0')
-  await advance(page, retry)
+  await advanceTask(page.request, retry, 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
   await button(page, '刷新数据').click()
   await expect(metric(page, 'recovered')).toHaveText('1')
   await expect(metric(page, 'remaining')).toHaveText('2')

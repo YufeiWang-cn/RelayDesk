@@ -1,6 +1,7 @@
 package io.relaydesk;
 
 import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.Task;
 import java.time.Clock;
 import java.time.Instant;
@@ -45,10 +46,15 @@ class DemoTasks implements ApplicationRunner {
         Instant created = clock.instant().minusSeconds(age * 60L);
         List<String> recipients = IntStream.rangeClosed(1, count)
                 .mapToObj(i -> String.format(Locale.ROOT, "demo-%03d", i)).toList();
-        Task task = Task.create(id, title, TemplateCatalog.require(template), recipients, created);
+        Task task = Task.create(id, title, TemplateCatalog.require(template), recipients, created, Actor.AUTHOR);
         for (Action action : actions) {
             String note = action == REJECT ? "请在邀请中补充调研截止日期。" : "";
-            task = task.apply(action, task.version(), note, created.plusSeconds(task.version() * 180));
+            Actor actor = switch (action) {
+                case APPROVE, REJECT -> Actor.REVIEWER;
+                case CONFIRM -> Actor.VERIFIER;
+                default -> Actor.AUTHOR;
+            };
+            task = task.apply(action, task.version(), note, created.plusSeconds(task.version() * 180), actor);
         }
         store.insert(key, id, task);
     }

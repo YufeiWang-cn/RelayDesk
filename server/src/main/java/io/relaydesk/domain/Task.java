@@ -51,21 +51,36 @@ public record Task(
         return title;
     }
 
-    public static Task create(String id, String title, Template template, List<String> recipients, Instant now) {
+    public Actor owner() {
+        Actor recorded = events.get(0).actor();
+        return recorded == Actor.LEGACY ? Actor.AUTHOR : recorded;
+    }
+
+    public void requireOwner(Actor actor) {
+        Actor.requireAuthor(actor);
+        if (actor != owner()) {
+            throw new Actor.Forbidden("仅任务创建人可以执行此操作");
+        }
+    }
+
+    public static Task create(String id, String title, Template template, List<String> recipients,
+                              Instant now, Actor actor) {
+        Actor.requireAuthor(actor);
         if (template == null) {
             throw new IllegalArgumentException("请选择模板");
         }
         return new Task(id, title, template.id(), template.channel(), template.content(),
                 Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
-                List.of(new Event(Action.CREATE, now, "")), null, null, null);
+                List.of(new Event(Action.CREATE, now, "", actor)), null, null, null);
     }
 
     public Task edit(long expectedVersion, String newTitle, Template template,
-                     List<String> recipients, Instant now) {
+                     List<String> recipients, Instant now, Actor actor) {
         requireVersion(expectedVersion);
         if (status != Status.DRAFT || sourceTaskId != null) {
             throw new IllegalStateException("仅未提交的普通草稿可以编辑");
         }
+        requireOwner(actor);
         if (template == null) {
             throw new IllegalArgumentException("请选择模板");
         }
@@ -79,29 +94,31 @@ public record Task(
         if (changes.isEmpty()) return this;
 
         // A title or recipient edit must not silently refresh a template snapshot.
-        Event edit = new Event(Action.EDIT, now, "已修改" + String.join("、", changes));
+        Event edit = new Event(Action.EDIT, now, "已修改" + String.join("、", changes), actor);
         return new Task(id, normalized, template.id(), templateChanged ? template.channel() : channel,
                 templateChanged ? template.content() : content, status, version + 1,
                 createdAt, now, nextReceipts, append(edit), null, revisionOf, null);
     }
 
     /** A rejection remains final. Its successor has a separate identity and review history. */
-    public Task revise(String newId, long expectedVersion, Instant now) {
+    public Task revise(String newId, long expectedVersion, Instant now, Actor actor) {
         requireVersion(expectedVersion);
         if (status != Status.REJECTED || sourceTaskId != null) {
             throw new IllegalStateException("仅被驳回的普通任务可以创建修订草稿");
         }
+        requireOwner(actor);
         List<Receipt> prepared = Receipt.prepareAll(receipts.stream().map(Receipt::recipient).toList());
         return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
-                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿")), null, id, null);
+                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿", actor)), null, id, null);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
-    public Task retryDraft(String newId, long expectedVersion, Instant now) {
+    public Task retryDraft(String newId, long expectedVersion, Instant now, Actor actor) {
         requireVersion(expectedVersion);
         if (status != Status.COMPLETED || sourceTaskId != null) {
             throw new IllegalStateException("仅已完成的原任务可以创建重试草稿");
         }
+        requireOwner(actor);
         List<Receipt> failed = receipts.stream()
                 .filter(r -> r.status() == ReceiptStatus.FAILED)
                 .map(r -> Receipt.prepare(r.recipient()))
@@ -114,7 +131,7 @@ public record Task(
         int length = Math.min(remaining, title.codePointCount(0, title.length()));
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项")), id, null, null);
+                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项", actor)), id, null, null);
     }
 
     private void requireVersion(long expectedVersion) {
@@ -123,7 +140,7 @@ public record Task(
         }
     }
 
-    public Task schedule(long expectedVersion, Instant due, Instant now) {
+    public Task schedule(long expectedVersion, Instant due, Instant now, Actor actor) {
         requireVersion(expectedVersion);
         if (status != Status.APPROVED) {
             throw new IllegalStateException("只有已通过复核的待发送任务可以排期");
@@ -131,7 +148,8 @@ public record Task(
         if (due == null || !due.isAfter(now)) {
             throw new IllegalArgumentException("请选择未来的发送时间");
         }
-        Event event = new Event(Action.SCHEDULE, now, due.toString());
+        requireOwner(actor);
+        Event event = new Event(Action.SCHEDULE, now, due.toString(), actor);
         return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
                 createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due);
     }
@@ -140,20 +158,28 @@ public record Task(
         if (status != Status.SCHEDULED || now.isBefore(scheduledAt)) {
             throw new IllegalStateException("任务尚未到达计划发送时间");
         }
-        return transition(Action.DISPATCH, Status.COMPLETED, "定时投递", now);
+        return transition(Action.DISPATCH, Status.COMPLETED, "定时投递", now, Actor.SYSTEM);
     }
 
-    public Task apply(Action action, long version, String note, Instant now) {
+    public Task apply(Action action, long version, String note, Instant now, Actor actor) {
         if (action == null) {
             throw new IllegalArgumentException("请选择操作");
         }
         requireVersion(version);
 
-        return transition(action, status.after(action), note, now);
+        Status next = status.after(action);
+        switch (action) {
+            case APPROVE, CONFIRM, REJECT -> Actor.requireReview(this, actor);
+            case CANCEL -> {
+                if (actor != Actor.ADMIN) requireOwner(actor);
+            }
+            default -> requireOwner(actor);
+        }
+        return transition(action, next, note, now, actor);
     }
 
-    private Task transition(Action action, Status nextStatus, String note, Instant now) {
-        Event event = Event.forAction(action, now, note);
+    private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor) {
+        Event event = Event.forAction(action, now, note, actor);
         List<Receipt> nextReceipts = action == Action.DISPATCH
                 ? receipts.stream().map(r -> r.dispatch(sourceTaskId != null)).toList()
                 : receipts;

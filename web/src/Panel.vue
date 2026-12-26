@@ -19,6 +19,7 @@ onBeforeUnmount(() => dialog.value?.close())
     <div class="panel">
       <header class="panel-head">
         <h2>{{ title }}</h2>
+        <slot name="toolbar"/>
         <button class="icon-btn" type="button" aria-label="关闭" :disabled="busy" @click="close"><X :size="20"/></button>
       </header>
       <section class="panel-content"><slot/></section>

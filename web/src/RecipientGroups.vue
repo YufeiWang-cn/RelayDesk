@@ -2,8 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw, Users } from '@lucide/vue'
 import { ApiError, recipientStats, request, type Group } from './relay'
+import { canCreate, type Actor } from './actors'
 
-const props = defineProps<{ entries: string[], disabled: boolean }>()
+const props = defineProps<{ entries: string[], disabled: boolean, actor: Actor }>()
 const emit = defineEmits<{ append: [entries: string[]], lock: [locked: boolean] }>()
 const open = ref(false)
 const busy = ref(false)
@@ -99,7 +100,8 @@ function prepare(action: 'update' | 'delete') {
 }
 
 async function applyChange() {
-  if (busy.value || props.disabled || !ready.value) return
+  const actor = props.actor
+  if (busy.value || props.disabled || !ready.value || !canCreate(actor)) return
   clearNotice()
   const pending = confirmation.value
   const title = name.value.trim()
@@ -113,7 +115,7 @@ async function applyChange() {
   let conflict = false
   try {
     if (!pending) {
-      const saved = await request<Group>('groups', { name: title, recipients: stats.unique })
+      const saved = await request<Group>('groups', { actor, body: { name: title, recipients: stats.unique } })
       groups.value = [saved, ...groups.value.filter(g => g.id !== saved.id)]
       selectedId.value = saved.id
       name.value = ''
@@ -122,11 +124,11 @@ async function applyChange() {
       const { group, action, recipients } = pending
       const path = 'groups/' + encodeURIComponent(group.id)
       if (action === 'update') {
-        const updated = await request<Group>(path, { version: group.version, recipients }, undefined, 'PUT')
+        const updated = await request<Group>(path, { actor, method: 'PUT', body: { version: group.version, recipients } })
         groups.value = groups.value.map(g => g.id === updated.id ? updated : g)
         message.value = '已更新「' + updated.name + '」，共 ' + updated.recipients.length + ' 位。'
       } else {
-        await request<Group>(path + '?version=' + group.version, undefined, undefined, 'DELETE')
+        await request<Group>(path + '?version=' + group.version, { actor, method: 'DELETE' })
         groups.value = groups.value.filter(g => g.id !== group.id)
         selectedId.value = ''
         message.value = '已删除「' + group.name + '」。当前名单未更改。'

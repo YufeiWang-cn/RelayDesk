@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { actorHeaders } from './actors'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 async function openForm(page: Page) {
@@ -48,7 +49,9 @@ test('mobile · reuse a saved group, review changes and keep the task snapshot i
 })
 
 test('stale changes reload current members and an oversized merge leaves all input intact', async ({ page, request }) => {
-  const created = await request.post('/api/groups', { data: { name: '容量演练', recipients: ['demo-111'] } })
+  const created = await request.post('/api/groups', {
+    headers: actorHeaders('AUTHOR'), data: { name: '容量演练', recipients: ['demo-111'] },
+  })
   expect(created.status()).toBe(201)
   const group = await created.json()
   await openForm(page)
@@ -62,6 +65,7 @@ test('stale changes reload current members and an oversized merge leaves all inp
   await recipients.fill('demo-001')
   await button(page, '更新分组').click()
   const changed = await request.put('/api/groups/' + group.id, {
+    headers: actorHeaders('ADMIN'),
     data: { version: group.version, recipients: ['demo-222'] },
   })
   expect(changed.status()).toBe(200)
@@ -74,7 +78,9 @@ test('stale changes reload current members and an oversized merge leaves all inp
 })
 
 test('joining checks the displayed group version again, including after review and deletion', async ({ page, request }) => {
-  const saved = await request.post('/api/groups', { data: { name: '加入前核对', recipients: ['demo-121'] } })
+  const saved = await request.post('/api/groups', {
+    headers: actorHeaders('AUTHOR'), data: { name: '加入前核对', recipients: ['demo-121'] },
+  })
   expect(saved.status()).toBe(201)
   const group = await saved.json()
   const path = '/api/groups/' + group.id
@@ -85,7 +91,9 @@ test('joining checks the displayed group version again, including after review a
   await recipients.fill('demo-201')
   await page.locator('#group-name').fill('尚未保存的分组')
 
-  const update = await request.put(path, { data: { version: group.version, recipients: ['demo-122'] } })
+  const update = await request.put(path, {
+    headers: actorHeaders('ADMIN'), data: { version: group.version, recipients: ['demo-122'] },
+  })
   expect(update.status()).toBe(200)
   await button(page, '加入名单').click()
   await expect(warning).toContainText('分组已更新')
@@ -93,7 +101,9 @@ test('joining checks the displayed group version again, including after review a
   await expect(recipients).toHaveValue('demo-201')
   await expect(button(page, '创建草稿')).toBeDisabled()
 
-  const again = await request.put(path, { data: { version: (await update.json()).version, recipients: ['demo-123'] } })
+  const again = await request.put(path, {
+    headers: actorHeaders('ADMIN'), data: { version: (await update.json()).version, recipients: ['demo-123'] },
+  })
   expect(again.status()).toBe(200)
   await button(page, '确认加入').click()
   await expect(page.locator('#group-tools .members')).toHaveText('demo-123')
@@ -103,7 +113,9 @@ test('joining checks the displayed group version again, including after review a
   await expect(page.locator('#group-name')).toHaveValue('尚未保存的分组')
 
   await recipients.fill('demo-202')
-  const removed = await request.delete(path + '?version=' + (await again.json()).version)
+  const removed = await request.delete(path + '?version=' + (await again.json()).version, {
+    headers: actorHeaders('ADMIN'),
+  })
   expect(removed.ok()).toBeTruthy()
   await button(page, '加入名单').click()
   await expect(warning).toContainText('已删除')
@@ -113,7 +125,9 @@ test('joining checks the displayed group version again, including after review a
 })
 
 test('a failed membership check never appends cached recipients', async ({ page, request }) => {
-  const saved = await request.post('/api/groups', { data: { name: '断网保护', recipients: ['demo-441'] } })
+  const saved = await request.post('/api/groups', {
+    headers: actorHeaders('AUTHOR'), data: { name: '断网保护', recipients: ['demo-441'] },
+  })
   expect(saved.status()).toBe(201)
   await openForm(page)
   await page.locator('#group-select').selectOption((await saved.json()).id)

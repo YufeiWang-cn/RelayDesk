@@ -19,6 +19,7 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 .panel-head, .panel-foot, .detail-title, .receipt, .panel label { display: flex; align-items: center; justify-content: space-between; gap: 12px }
 .panel-head { border-bottom: 1px solid var(--line); padding: 16px var(--space) }
 .panel-head h2 { font-size: 18px }
+.panel-head .actor-picker { margin-left: auto }
 .panel-content { flex: 1 1 auto; overflow-y: auto; padding: 24px var(--space) }
 .panel-foot {
   border-top: 1px solid var(--line);
@@ -79,7 +80,9 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 .panel .preview p { margin-top: 12px; color: #3b4862; line-height: 1.8; white-space: pre-wrap }
 .detail-title { align-items: flex-start }
 .detail-title h2 { font-size: 19px; line-height: 1.45; overflow-wrap: anywhere }
-.detail .task-id { font-size: 12px }
+.task-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 10px; font-size: 11px; color: var(--sub) }
+.detail .task-id { font-size: 12px; min-width: 0 }
+.detail .actor-hint { margin-top: 13px; padding: 10px 12px; border-radius: 8px; background: var(--soft) }
 .schedule-info {
   display: flex;
   align-items: center;
@@ -137,6 +140,7 @@ form > .rejection-note { margin: 0 0 18px }
 }
 .timeline li:last-child::before { background: var(--accent); box-shadow: 0 0 0 4px var(--soft) }
 .timeline strong { font-weight: 580 }
+.event-actor { border-radius: 5px; background: #f0f3f9; color: #53617b; font-size: 11px; padding: 2px 6px }
 .timeline time { margin-left: auto; color: #7a869d; font-size: 12px }
 .timeline p { color: #56617c; flex-basis: 100%; font-size: 13px; white-space: pre-wrap }
 .receipt-filters { display: flex; flex-wrap: wrap; gap: 5px; margin: 16px 0 10px }
@@ -156,6 +160,7 @@ form > .rejection-note { margin: 0 0 18px }
   .panel .btn { padding: 0 12px }
   .tabs { gap: 16px }
   .tabs button { font-size: 13px }
+  .timeline time { margin-left: 0; flex-basis: 100% }
 }
 @media (max-width: 360px) {
   .panel-foot .edit-task svg, .panel-foot .schedule-btn svg { display: none }

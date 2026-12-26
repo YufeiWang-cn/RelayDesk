@@ -1,6 +1,7 @@
 package io.relaydesk;
 
 import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.ReceiptStatus;
 import io.relaydesk.domain.Status;
 import io.relaydesk.domain.Task;
@@ -24,7 +25,7 @@ class DemoTasksTest {
         assertThat(initial.get(2).receipts()).extracting(r -> r.status())
                 .contains(ReceiptStatus.FAILED, ReceiptStatus.BLOCKED, ReceiptStatus.DELIVERED);
         Task first = initial.get(0);
-        Task changed = first.apply(Action.APPROVE, first.version(), null, clock.instant());
+        Task changed = first.apply(Action.APPROVE, first.version(), null, clock.instant(), Actor.REVIEWER);
         store.replace(changed, first.version());
         List<Task> beforeRestart = store.list();
 

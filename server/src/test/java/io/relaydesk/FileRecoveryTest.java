@@ -2,6 +2,7 @@ package io.relaydesk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Event;
 import io.relaydesk.domain.RecipientGroup;
 import io.relaydesk.domain.Task;
 import java.nio.file.Path;
@@ -20,6 +21,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 
+import static io.relaydesk.domain.Actor.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class FileRecoveryTest {
@@ -60,15 +62,15 @@ class FileRecoveryTest {
             TaskStore store = store(db);
             for (String id : List.of("pending", "cancelled", "withdrawn")) {
                 Task task = Task.create(id, "排期测试", TemplateCatalog.require("arrival"),
-                        List.of("demo-007", "demo-010", "demo-013"), due.minusSeconds(30));
-                for (Action step : List.of(Action.SUBMIT, Action.APPROVE, Action.CONFIRM)) {
-                    task = task.apply(step, task.version(), "", due.minusSeconds(10));
-                }
+                        List.of("demo-007", "demo-010", "demo-013"), due.minusSeconds(30), AUTHOR);
+                task = task.apply(Action.SUBMIT, task.version(), "", due.minusSeconds(20), AUTHOR);
+                task = task.apply(Action.APPROVE, task.version(), "", due.minusSeconds(15), REVIEWER);
+                task = task.apply(Action.CONFIRM, task.version(), "", due.minusSeconds(10), VERIFIER);
                 store.insert(id, id, task);
-                Task scheduled = store.replace(task.schedule(task.version(), due, due.minusSeconds(5)), task.version());
+                Task scheduled = store.replace(task.schedule(task.version(), due, due.minusSeconds(5), AUTHOR), task.version());
                 if (!id.equals("pending")) {
                     Action stop = id.equals("cancelled") ? Action.CANCEL : Action.UNSCHEDULE;
-                    store.replace(scheduled.apply(stop, scheduled.version(), "", due.minusSeconds(1)), scheduled.version());
+                    store.replace(scheduled.apply(stop, scheduled.version(), "", due.minusSeconds(1), AUTHOR), scheduled.version());
                     assertThat(store.replaceIfCurrent(scheduled.dispatchDue(due), scheduled.version())).isFalse();
                 }
             }
@@ -87,6 +89,8 @@ class FileRecoveryTest {
             worker.tick();
             worker.tick();
             assertThat(store.get("pending")).isEqualTo(delayed.dispatchDue(restoredAt));
+            assertThat(store.get("pending").events()).extracting(Event::actor)
+                    .containsExactly(AUTHOR, AUTHOR, REVIEWER, VERIFIER, AUTHOR, SYSTEM);
             assertThat(store.dueIds(restoredAt)).isEmpty();
             assertThat(store.get("cancelled").status()).isEqualTo(io.relaydesk.domain.Status.CANCELLED);
             assertThat(store.get("withdrawn").status()).isEqualTo(io.relaydesk.domain.Status.APPROVED);
@@ -98,7 +102,7 @@ class FileRecoveryTest {
         String url = databaseUrl(temp);
         String id = UUID.randomUUID().toString();
         Task draft = Task.create(id, "本地恢复验证", TemplateCatalog.require("arrival"),
-                List.of("demo-010", "demo-013"), Instant.now());
+                List.of("demo-010", "demo-013"), Instant.now(), AUTHOR);
 
         try (Connection db = DriverManager.getConnection(url)) {
             ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
@@ -106,7 +110,7 @@ class FileRecoveryTest {
             crash(db);
         }
 
-        Task pending = draft.apply(Action.SUBMIT, 1, null, Instant.now());
+        Task pending = draft.apply(Action.SUBMIT, 1, null, Instant.now(), AUTHOR);
         try (Connection db = DriverManager.getConnection(url)) {
             TaskStore store = store(db);
             assertThat(store.get(id)).isEqualTo(draft);

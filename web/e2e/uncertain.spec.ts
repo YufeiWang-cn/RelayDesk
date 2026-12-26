@@ -1,24 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
+import { advanceTask, createDraft } from './actors'
 
 test.use({ timezoneId: 'UTC' })
 
 async function prepareSchedule(page: Page, title: string) {
-  const created = await page.request.post('/api/tasks', {
-    headers: { 'Idempotency-Key': randomUUID() },
-    data: { title, templateId: 'arrival', recipients: ['demo-001'] },
+  const draft = await createDraft(page.request, randomUUID(), {
+    title, templateId: 'arrival', recipients: ['demo-001'],
   })
-  expect(created.status()).toBe(201)
-  let task: Task = await created.json()
+  const task = await advanceTask(page.request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM')
   const path = '/api/tasks/' + task.id
-  for (const action of ['SUBMIT', 'APPROVE', 'CONFIRM']) {
-    const response = await page.request.post(path + '/actions', {
-      data: { action, version: task.version },
-    })
-    expect(response.status()).toBe(200)
-    task = await response.json()
-  }
   expect(task.status).toBe('APPROVED')
 
   await page.goto('/')
@@ -34,6 +26,7 @@ async function prepareSchedule(page: Page, title: string) {
 
   let scheduleRequests = 0
   await page.route('**' + path + '/schedule', async route => {
+    expect(route.request().headers()['x-relay-actor']).toBe('AUTHOR')
     scheduleRequests++
     // Let the real service commit before dropping only the response to the browser.
     const response = await route.fetch()

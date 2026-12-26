@@ -1,7 +1,22 @@
 import { expect, test, type Page } from '@playwright/test'
+import { actorHeaders, createDraft, detailActor } from './actors'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const search = (page: Page) => page.getByRole('searchbox')
+
+async function approveDraft(page: Page) {
+  for (const [actor, action, stage] of [
+    ['AUTHOR', '提交初审', '待初审'],
+    ['REVIEWER', '初审通过', '待复核'],
+    ['VERIFIER', '复核通过', '待发送'],
+  ] as const) {
+    await detailActor(page).selectOption(actor)
+    await button(page, action).click()
+    await button(page, '确认' + action).click()
+    await expect(page.locator('.detail-title')).toContainText(stage)
+  }
+  await detailActor(page).selectOption('AUTHOR')
+}
 
 test('desktop · filters, detail and template navigation', async ({ page }) => {
   await page.goto('/')
@@ -15,7 +30,7 @@ test('desktop · filters, detail and template navigation', async ({ page }) => {
   await search(page).fill('RD-1007')
   await expect(rows).toHaveCount(1)
   await button(page, '查看 社区新成员欢迎计划').click()
-  await expect(page.getByRole('dialog').getByText('初审通过', { exact: true })).toBeVisible()
+  await expect(page.locator('.timeline').getByText('初审通过', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await button(page, '消息模板').click()
   await expect(page.locator('article')).toHaveCount(6)
@@ -34,9 +49,8 @@ test('draft · validation, review, delivery and receipts after refresh', async (
   await recipients.fill('demo-001, demo-010，demo-013 demo-001')
   await expect(page.getByText('，已合并 1 项重复编号')).toBeVisible()
   await button(page, '创建草稿').click()
-  for (const action of ['提交初审', '确认提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送']) {
-    await button(page, action).click()
-  }
+  await approveDraft(page)
+  await button(page, '模拟发送').click()
   await expect(page.getByText(/确认向 2 位虚拟收件人模拟投递/)).toBeVisible()
   await button(page, '确认模拟发送').click()
   await expect(page.locator('.receipt')).toHaveCount(3)
@@ -48,16 +62,23 @@ test('draft · validation, review, delivery and receipts after refresh', async (
   await expect(receipts).toHaveCount(1)
   await button(page, '操作记录').click()
   await expect(page.locator('.timeline li')).toHaveCount(5)
+  await expect(page.locator('.timeline .event-actor')).toHaveText(['创建人', '创建人', '初审员', '复核员', '创建人'])
 })
 
 test('a concurrent review refreshes the stale dialog without overwriting the winner', async ({ page, request }) => {
   await page.goto('/')
   await button(page, '查看 周末影像展 · 首场邀请').click()
-  const review = await request.post('/api/tasks/RD-1008/actions', { data: { action: 'APPROVE', version: 2 } })
+  await detailActor(page).selectOption('REVIEWER')
+  const review = await request.post('/api/tasks/RD-1008/actions', {
+    headers: actorHeaders('REVIEWER'),
+    data: { action: 'APPROVE', version: 2 },
+  })
   expect(review.status()).toBe(200)
   await button(page, '初审通过').click()
   await button(page, '确认初审通过').click()
   await expect(page.getByRole('alert')).toContainText('核对最新状态')
+  await expect(page.locator('.detail-title')).toContainText('待复核')
+  await detailActor(page).selectOption('VERIFIER')
   await expect(button(page, '复核通过')).toBeVisible()
   await expect(page.locator('.timeline li')).toHaveCount(3)
 })
@@ -69,6 +90,7 @@ test('mobile · no horizontal overflow and a rejection needs a reason', async ({
   await expect(page.locator('tbody tr')).toHaveCount(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await button(page, '查看 社区新成员欢迎计划').click()
+  await detailActor(page).selectOption('VERIFIER')
   await button(page, '驳回').click()
   await button(page, '确认驳回').click()
   await expect(page.getByRole('alert')).toContainText('驳回意见')
@@ -101,9 +123,9 @@ test('retry · reapprove failed recipients only and preserve both histories', as
   await expect(page.locator('.receipt code')).toHaveText([
     'demo-010', 'demo-020', 'demo-030', 'demo-040', 'demo-050', 'demo-060', 'demo-070', 'demo-080',
   ])
-  for (const action of ['提交初审', '确认提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送', '确认模拟发送']) {
-    await button(page, action).click()
-  }
+  await approveDraft(page)
+  await button(page, '模拟发送').click()
+  await button(page, '确认模拟发送').click()
   await expect(button(page, '已送达 4')).toBeVisible()
   await expect(button(page, '发送失败 4')).toBeVisible()
   await expect(button(page, '重试失败项')).toHaveCount(0)
@@ -151,16 +173,15 @@ test('mobile draft · edit in place, cancel, save and submit', async ({ page }) 
 })
 
 test('concurrent draft edits retain unsaved input without overwriting the newer version', async ({ page, request }) => {
-  const created = await request.post('/api/tasks', {
-    headers: { 'Idempotency-Key': 'edit-conflict' },
-    data: { title: '并发修改', templateId: 'welcome', recipients: ['demo-001'] },
+  const draft = await createDraft(request, 'edit-conflict', {
+    title: '并发修改', templateId: 'welcome', recipients: ['demo-001'],
   })
-  const draft = await created.json()
   await page.goto('/')
   await button(page, '查看 并发修改').click()
   await button(page, '编辑草稿').click()
   await page.locator('#title').fill('未保存的标题')
   const updated = await request.post('/api/tasks/' + draft.id + '/edit', {
+    headers: actorHeaders('AUTHOR'),
     data: { title: '先保存的标题', templateId: 'welcome', recipients: ['demo-002'], version: draft.version },
   })
   expect(updated.status()).toBe(200)

@@ -3,6 +3,7 @@ package io.relaydesk;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.Channel;
 import io.relaydesk.domain.Event;
 import io.relaydesk.domain.Receipt;
@@ -30,10 +31,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static io.relaydesk.domain.Actor.*;
 import static io.relaydesk.domain.ReceiptStatus.*;
 import static io.relaydesk.domain.Status.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
@@ -48,6 +51,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class TaskApiTest {
     private static final String TASKS = "/api/tasks";
+    private static final String ACTIONS = TASKS + "/{id}/actions";
+    private static final String ACTOR = "X-Relay-Actor";
     private static final String EDIT = TASKS + "/{id}/edit";
     private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
     private static final String REVISION = TASKS + "/{id}/revision";
@@ -85,10 +90,100 @@ class TaskApiTest {
         assertThat(done.version()).isEqualTo(5);
         assertThat(done.events()).extracting(Event::action).containsExactly(
                 Action.CREATE, Action.SUBMIT, Action.APPROVE, Action.CONFIRM, Action.DISPATCH);
+        assertThat(done.events()).extracting(Event::actor).containsExactly(AUTHOR, AUTHOR, REVIEWER, VERIFIER, AUTHOR);
         assertThat(done.receipts()).containsExactly(new Receipt("demo-001", DELIVERED), new Receipt("demo-013", BLOCKED),
                 new Receipt("demo-010", FAILED), new Receipt("demo-099", BLOCKED));
         error(act(done, "DISPATCH", ""), 409);
         assertThat(detail(draft.id())).isEqualTo(done);
+    }
+
+    @Test
+    void creationRequiresOneHumanActorAndAnIdempotencyKeyBoundToItsCreator() throws Exception {
+        String key = "actor-create";
+        var creation = Map.of("title", "身份校验", "templateId", "arrival", "recipients", ONE);
+        for (List<String> headers : List.of(List.<String>of(), List.of("UNKNOWN"), List.of("SYSTEM"),
+                List.of("LEGACY"), List.of("AUTHOR", "AUTHOR"), List.of("AUTHOR", "ADMIN"))) {
+            var request = post(TASKS).header("Idempotency-Key", key);
+            headers.forEach(value -> request.header(ACTOR, value));
+            error(mvc.perform(request.contentType(APPLICATION_JSON).content(json.writeValueAsBytes(creation))), 403);
+        }
+        for (Actor actor : List.of(REVIEWER, VERIFIER)) {
+            error(sendAs(actor, post(TASKS).header("Idempotency-Key", key), creation), 403);
+        }
+        Task created = read(sendAs(ADMIN, post(TASKS).header("Idempotency-Key", key), creation), 201, Task.class);
+        assertThat(created.events()).extracting(Event::actor).containsExactly(ADMIN);
+        error(sendAs(AUTHOR, post(TASKS).header("Idempotency-Key", key), creation), 409);
+        assertThat(read(sendAs(ADMIN, post(TASKS).header("Idempotency-Key", key), creation), 200, Task.class))
+                .isEqualTo(created);
+        assertThat(detail(created.id())).isEqualTo(created);
+    }
+
+    @Test
+    void anAdminCannotApproveOrRejectTheirOwnTaskAtEitherStage() throws Exception {
+        Task draft = read(sendAs(ADMIN, post(TASKS).header("Idempotency-Key", "actor-admin"),
+                Map.of("title", "管理员创建", "templateId", "arrival", "recipients", ONE)), 201, Task.class);
+        error(act(AUTHOR, draft, "SUBMIT", ""), 403);
+        error(act(AUTHOR, draft, "CANCEL", ""), 403);
+        Task pending = read(act(ADMIN, draft, "SUBMIT", ""), 200, Task.class);
+        error(act(ADMIN, pending, "APPROVE", ""), 403);
+        error(act(ADMIN, pending, "REJECT", "请修正"), 403);
+        Task review = read(act(REVIEWER, pending, "APPROVE", ""), 200, Task.class);
+        error(act(ADMIN, review, "CONFIRM", ""), 403);
+        error(act(ADMIN, review, "REJECT", "请修正"), 403);
+        Task approved = read(act(VERIFIER, review, "CONFIRM", ""), 200, Task.class);
+        error(act(AUTHOR, approved, "DISPATCH", ""), 403);
+        Task done = read(act(ADMIN, approved, "DISPATCH", ""), 200, Task.class);
+        assertThat(done.events()).extracting(Event::actor).containsExactly(ADMIN, ADMIN, REVIEWER, VERIFIER, ADMIN);
+        assertThat(detail(done.id())).isEqualTo(done);
+    }
+
+    @Test
+    void anAdminCanReviewOneStageOrCancelButCannotTakeOverTheAuthorsWork() throws Exception {
+        Task draft = read(create("actor-separation", "分级审批", "arrival", ONE), 201, Task.class);
+        error(sendAs(ADMIN, post(EDIT, draft.id()), Map.of("version", draft.version(), "title", "修改",
+                "templateId", "weekly", "recipients", ONE)), 403);
+        error(act(ADMIN, draft, "SUBMIT", ""), 403);
+        error(act(REVIEWER, draft, "CANCEL", ""), 403);
+        Task pending = read(act(AUTHOR, draft, "SUBMIT", ""), 200, Task.class);
+        error(act(ADMIN, draft, "SUBMIT", ""), 409);
+        error(act(VERIFIER, pending, "DISPATCH", ""), 409);
+        error(act(VERIFIER, pending, "APPROVE", ""), 403);
+        error(act(VERIFIER, pending, "REJECT", "请更正"), 403);
+        Task review = read(act(ADMIN, pending, "APPROVE", ""), 200, Task.class);
+        error(act(ADMIN, review, "CONFIRM", ""), 403);
+        error(act(ADMIN, review, "REJECT", "不能重复审核"), 403);
+        error(act(REVIEWER, review, "CONFIRM", ""), 403);
+        Task approved = read(act(VERIFIER, review, "CONFIRM", ""), 200, Task.class);
+        error(act(ADMIN, approved, "DISPATCH", ""), 403);
+        String due = Instant.now().plusSeconds(3600).toString();
+        error(sendAs(ADMIN, post(SCHEDULE, approved.id()),
+                Map.of("version", approved.version(), "scheduledAt", due)), 403);
+        Task scheduled = read(schedule(approved, due), 200, Task.class);
+        error(act(ADMIN, scheduled, "UNSCHEDULE", ""), 403);
+        Task cancelled = read(act(ADMIN, scheduled, "CANCEL", ""), 200, Task.class);
+        assertThat(cancelled.status()).isEqualTo(CANCELLED);
+        assertThat(cancelled.events()).extracting(Event::actor).containsExactly(
+                AUTHOR, AUTHOR, ADMIN, VERIFIER, AUTHOR, ADMIN);
+        assertThat(detail(draft.id())).isEqualTo(cancelled);
+    }
+
+    @Test
+    void snapshotsWithoutActorsKeepLegacyHistoryAndAllowTheNextAuthorizedAction() throws Exception {
+        Task draft = read(create("actor-legacy", "历史流程", "arrival", ONE), 201, Task.class);
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        Task review = read(act(pending, "APPROVE", ""), 200, Task.class);
+        ObjectNode old = json.valueToTree(review);
+        old.path("events").forEach(event -> ((ObjectNode) event).remove("actor"));
+        Task restored = json.treeToValue(old, Task.class);
+        assertThat(restored.events()).extracting(Event::actor).containsExactly(LEGACY, LEGACY, LEGACY);
+        assertThatThrownBy(() -> restored.apply(Action.CONFIRM, restored.version(), "", Instant.now(), REVIEWER))
+                .isInstanceOf(Actor.Forbidden.class);
+        Task approved = restored.apply(Action.CONFIRM, restored.version(), "", Instant.now(), ADMIN);
+        assertThatThrownBy(() -> approved.apply(Action.DISPATCH, approved.version(), "", Instant.now(), ADMIN))
+                .isInstanceOf(Actor.Forbidden.class);
+        Task done = approved.apply(Action.DISPATCH, approved.version(), "", Instant.now(), AUTHOR);
+        assertThat(done.events()).extracting(Event::actor).containsExactly(LEGACY, LEGACY, LEGACY, ADMIN, AUTHOR);
+        assertThat(json.readValue(json.writeValueAsBytes(done), Task.class)).isEqualTo(done);
     }
 
     @Test
@@ -115,13 +210,12 @@ class TaskApiTest {
     void rejectionRequiresAReasonAndClosesTheTask() throws Exception {
         Task draft = read(create("rejection", "提醒", "arrival", ONE), 201, Task.class);
         Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
-        String actions = TASKS + "/{id}/actions";
         ObjectNode body = json.createObjectNode().put("action", "REJECT").put("version", pending.version());
-        error(send(post(actions, pending.id()), body), 400);
+        error(sendAs(REVIEWER, post(ACTIONS, pending.id()), body), 400);
         for (Object invalid : Arrays.asList(null, 123, false, List.of("原因"), Map.of("内容", "原因"),
                 "  ", "\u00A0", "\u200B\u2060\uFEFF", "字".repeat(201))) {
             body.set("note", json.valueToTree(invalid));
-            error(send(post(actions, pending.id()), body), 400);
+            error(sendAs(REVIEWER, post(ACTIONS, pending.id()), body), 400);
         }
         assertThat(detail(draft.id())).isEqualTo(pending);
         Task rejected = read(act(pending, "REJECT", "  请核对模板  "), 200, Task.class);
@@ -139,7 +233,8 @@ class TaskApiTest {
                 List.of("demo-007", "demo-013")), 201, Task.class);
         Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
         for (Action action : List.of(Action.REJECT, Action.CANCEL)) {
-            Task terminal = pending.apply(action, pending.version(), "原意见", Instant.now());
+            Task terminal = pending.apply(action, pending.version(), "原意见", Instant.now(),
+                    action == Action.REJECT ? REVIEWER : AUTHOR);
             ObjectNode old = json.valueToTree(terminal);
             old.set("receipts", json.valueToTree(pending.receipts()));
             ((ObjectNode) old.path("events").get(2)).put("note", "\u00A0");
@@ -148,7 +243,8 @@ class TaskApiTest {
             assertThat(restored.version()).isEqualTo(terminal.version());
             assertThat(restored.receipts()).containsExactly(new Receipt("demo-007", NOT_SENT), new Receipt("demo-013", BLOCKED));
             if (restored.status() == REJECTED) {
-                assertThat(restored.revise("rev", restored.version(), Instant.now()).receipts()).isEqualTo(draft.receipts());
+                assertThat(restored.revise("rev", restored.version(), Instant.now(), AUTHOR).receipts())
+                        .isEqualTo(draft.receipts());
             }
         }
     }
@@ -254,11 +350,13 @@ class TaskApiTest {
     void concurrentRetriesCreateOneDraftForFailedRecipientsAndRequireFreshApproval() throws Exception {
         Task source = complete(read(create("retry-mixed", "到达提醒", "arrival",
                 List.of("demo-001", "demo-010", "demo-013", "demo-020")), 201, Task.class));
+        error(sendAs(ADMIN, post(RETRY_DRAFT, source.id()), Map.of("version", source.version())), 403);
         var responses = race(() -> retry(source), () -> retry(source));
         Task draft = read(responses.get(1), 201, Task.class);
         assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(draft);
         assertThat(draft.id()).isNotEqualTo(source.id());
         assertThat(draft.sourceTaskId()).isEqualTo(source.id());
+        assertThat(draft.events()).extracting(Event::actor).containsExactly(AUTHOR);
         assertThat(draft.templateId()).isEqualTo(source.templateId());
         assertThat(draft.channel()).isEqualTo(source.channel());
         assertThat(draft.content()).isEqualTo(source.content());
@@ -270,6 +368,7 @@ class TaskApiTest {
         Task done = complete(draft);
         assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED), new Receipt("demo-020", FAILED));
         error(retry(done), 409);
+        error(sendAs(ADMIN, post(RETRY_DRAFT, source.id()), Map.of("version", source.version())), 403);
         assertThat(read(retry(source), 200, Task.class)).isEqualTo(done);
         assertThat(detail(source.id())).isEqualTo(source);
         assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
@@ -298,6 +397,8 @@ class TaskApiTest {
         Task rejected = read(act(review, "REJECT", "请更换模板")
                 .andExpect(jsonPath("$.receipts[0].status").value("NOT_SENT"))
                 .andExpect(jsonPath("$.receipts[1].status").value("BLOCKED")), 200, Task.class);
+        assertThat(rejected.events()).extracting(Event::actor).containsExactly(AUTHOR, AUTHOR, REVIEWER, VERIFIER);
+        error(sendAs(ADMIN, post(REVISION, rejected.id()), Map.of("version", rejected.version())), 403);
         var responses = race(() -> revise(rejected), () -> revise(rejected));
         Task draft = read(responses.get(1), 201, Task.class);
         assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(draft);
@@ -307,6 +408,7 @@ class TaskApiTest {
         assertThat(draft.status()).isEqualTo(DRAFT);
         assertThat(draft.version()).isOne();
         assertThat(draft.events()).extracting(Event::action).containsExactly(Action.CREATE);
+        assertThat(draft.events()).extracting(Event::actor).containsExactly(AUTHOR);
         assertThat(draft.title()).isEqualTo(rejected.title());
         assertThat(draft.templateId()).isEqualTo(rejected.templateId());
         assertThat(draft.channel()).isEqualTo(rejected.channel());
@@ -323,6 +425,7 @@ class TaskApiTest {
         assertThat(next.templateId()).isEqualTo("weekly");
         assertThat(next.receipts()).isEqualTo(edited.receipts());
         assertThat(read(revise(rejected), 200, Task.class)).isEqualTo(rejectedAgain);
+        error(sendAs(ADMIN, post(REVISION, rejected.id()), Map.of("version", rejected.version())), 403);
         assertThat(detail(rejected.id())).isEqualTo(rejected);
         assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
                 .filteredOn(t -> rejected.id().equals(t.revisionOf())).containsExactly(rejectedAgain);
@@ -496,12 +599,27 @@ class TaskApiTest {
     }
 
     private ResultActions act(Task task, String action, String note) throws Exception {
-        return send(post(TASKS + "/{id}/actions", task.id()),
+        Actor actor = switch (action) {
+            case "APPROVE" -> REVIEWER;
+            case "CONFIRM" -> VERIFIER;
+            case "REJECT" -> task.status() == REVIEW ? VERIFIER : REVIEWER;
+            default -> AUTHOR;
+        };
+        return act(actor, task, action, note);
+    }
+
+    private ResultActions act(Actor actor, Task task, String action, String note) throws Exception {
+        return sendAs(actor, post(ACTIONS, task.id()),
                 Map.of("version", task.version(), "action", action, "note", note));
     }
 
     private ResultActions send(MockHttpServletRequestBuilder request, Object body) throws Exception {
-        return mvc.perform(request.contentType(APPLICATION_JSON).content(json.writeValueAsBytes(body)));
+        return sendAs(AUTHOR, request, body);
+    }
+
+    private ResultActions sendAs(Actor actor, MockHttpServletRequestBuilder request, Object body) throws Exception {
+        return mvc.perform(request.header(ACTOR, actor.name()).contentType(APPLICATION_JSON)
+                .content(json.writeValueAsBytes(body)));
     }
 
     private Task detail(String id) throws Exception {

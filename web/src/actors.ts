@@ -1,0 +1,41 @@
+import type { Task } from './relay'
+
+export const demoActors = {
+  AUTHOR: '创建人', REVIEWER: '初审员', VERIFIER: '复核员', ADMIN: '管理员',
+}
+export type Actor = keyof typeof demoActors
+export type EventActor = Actor | 'SYSTEM' | 'LEGACY'
+export const actorNames: Record<EventActor, string> = {
+  ...demoActors, SYSTEM: '系统调度', LEGACY: '历史未记录',
+}
+
+export function canCreate(actor: Actor) {
+  return actor === 'AUTHOR' || actor === 'ADMIN'
+}
+
+function recordedActor(actor: EventActor | undefined, historical: Actor) {
+  return !actor || actor === 'LEGACY' ? historical : actor
+}
+
+export function taskAccess(task: Task, actor: Actor) {
+  const creator = recordedActor(task.events[0]?.actor, 'AUTHOR')
+  const owner = actor === creator
+  const canCancel = owner || actor === 'ADMIN'
+  if (task.status !== 'PENDING' && task.status !== 'REVIEW') {
+    return {
+      canCancel, canAct: owner,
+      hint: owner ? '' : '请切换为「' + actorNames[creator] + '」处理这项任务。',
+    }
+  }
+
+  const initial = task.status === 'PENDING'
+  const reviewer = recordedActor(task.events.find(e => e.action === 'APPROVE')?.actor, 'REVIEWER')
+  const role = initial ? 'REVIEWER' : 'VERIFIER'
+  const repeat = !initial && actor === reviewer
+  const canAct = !owner && !repeat && (actor === role || actor === 'ADMIN')
+  const reason = owner ? '不能审核自己创建的任务。' : repeat ? '不能同时担任初审和复核。' : ''
+  return {
+    canCancel, canAct,
+    hint: canAct ? '' : reason + '请切换为「' + demoActors[role] + '」' + (initial ? '进行初审。' : '进行复核。'),
+  }
+}

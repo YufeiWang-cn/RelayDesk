@@ -5,6 +5,8 @@ import {
   FileText, Inbox, Layers, ListChecks, Menu, Plus, RefreshCw, Search, Send, ShieldCheck, X,
 } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
+import ActorPicker from './ActorPicker.vue'
+import { canCreate, type Actor } from './actors'
 import DeliveryInsights from './DeliveryInsights.vue'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
@@ -19,6 +21,7 @@ const pages = {
 type Page = keyof typeof pages
 type Filter = Stage | 'ALL' | 'AUDIT'
 const tasks = ref<Task[]>([])
+const actor = ref<Actor>('AUTHOR')
 // The write may have succeeded. Closing a dialog must not unlock an unverified snapshot.
 const unverified = ref(new Set<string>())
 const templates = ref<Template[]>([])
@@ -101,6 +104,7 @@ function openTask(id: string) {
   modal.value = 'details'
 }
 function newTask(id = '') {
+  if (!canCreate(actor.value)) return
   templateId.value = id
   modal.value = 'new'
 }
@@ -209,6 +213,7 @@ onBeforeUnmount(() => {
         <strong>多渠道消息投递沙箱</strong>
         <div class="tools">
           <span class="mode"><i></i>本地模拟</span>
+          <ActorPicker v-model="actor" :disabled="loading || !!modal"/>
           <button class="icon-btn" title="刷新数据" aria-label="刷新数据" :disabled="loading" @click="load">
             <RefreshCw :class="{ spin: loading }"/>
           </button>
@@ -221,8 +226,9 @@ onBeforeUnmount(() => {
             <h1>{{ title }}</h1>
             <p>{{ pages[page].description }}</p>
           </div>
-          <button class="btn primary" :disabled="!templates.length" @click="newTask()"><Plus/>新建任务</button>
+          <button v-if="canCreate(actor)" class="btn primary" :disabled="!templates.length" @click="newTask()"><Plus/>新建任务</button>
         </div>
+        <p v-if="!canCreate(actor) && page !== 'insights'" class="actor-hint">如需新建任务或管理分组，请切换为「创建人」或「管理员」。</p>
         <div v-if="error" class="notice error" role="alert">
           <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load">重试</button>
         </div>
@@ -261,7 +267,7 @@ onBeforeUnmount(() => {
             <RefreshCw class="spin" v-if="loading"/><Inbox v-else/>
             <strong>{{ loading ? '正在加载' : !ready ? '数据暂不可用' : hasFilters ? '没有符合条件的结果' : page === 'tasks' ? '暂无群发任务' : '暂无可用模板' }}</strong>
             <button v-if="ready && hasFilters" class="text-btn" @click="navigate(page)">清空筛选</button>
-            <button v-else-if="ready && page === 'tasks' && templates.length" class="text-btn" @click="newTask()">创建第一条任务</button>
+            <button v-else-if="ready && page === 'tasks' && templates.length && canCreate(actor)" class="text-btn" @click="newTask()">创建第一条任务</button>
           </div>
           <template v-else-if="page === 'tasks'">
             <table>
@@ -303,23 +309,26 @@ onBeforeUnmount(() => {
               <div class="line"><ChannelIcon :channel="item.channel"/><span>{{ channels[item.channel].name }} · {{ item.channel }}</span></div>
               <h2>{{ item.name }}</h2>
               <p>{{ item.content }}</p>
-              <button class="text-btn" @click="newTask(item.id)">使用模板 <ArrowRight :size="16"/></button>
+              <button v-if="canCreate(actor)" class="text-btn" @click="newTask(item.id)">使用模板 <ArrowRight :size="16"/></button>
             </article>
           </div>
         </section>
       </div>
     </main>
-    <TaskForm v-if="modal === 'new' || modal === 'edit'" :templates="templates" :initial-id="templateId"
+    <TaskForm v-if="modal === 'new' || modal === 'edit'" :actor="actor" :templates="templates" :initial-id="templateId"
       :initial-channel="channel" :draft="modal === 'edit' ? detail : undefined" :loading="loading" :load-error="error"
       :previous-version="modal === 'edit' ? previousVersion : undefined"
       @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
-    <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" :key="detail.id" :task="detail" :templates="templates"
+    <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" v-model:actor="actor" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
       :previous-version="previousVersion" :revision-task="revisionTask"
       :unverified="unverified.has(detail.id)" @uncertain="unverified.add($event)"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
+        <h3>演示身份</h3>
+        <p>身份切换仅模拟操作分工，不作真实登录验证。创建人和管理员可建任务、维护分组。创建任务的身份负责提交和投递。管理员也能取消任务。</p>
+        <p>请手动切换为初审员、复核员完成两级审核。管理员可参与其中一级，任何身份都不能审核自己创建的任务或包办两级审核。</p>
         <h3>从草稿到回执</h3>
         <p>保存草稿后，可继续编辑。确认提交初审后，分别确认初审与复核结果。两次审核都可以填写意见并驳回。复核通过后还需选择模拟发送或定时发送。</p>
         <h3>定时发送</h3>

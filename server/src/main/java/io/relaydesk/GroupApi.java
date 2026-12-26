@@ -1,8 +1,10 @@
 package io.relaydesk;
 
+import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.RecipientGroup;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -25,20 +27,24 @@ class GroupApi {
     }
 
     @PostMapping
-    ResponseEntity<RecipientGroup> create(@RequestBody CreateGroup request) {
+    ResponseEntity<RecipientGroup> create(@RequestBody CreateGroup request, @RequestHeader HttpHeaders headers) {
+        Actor.requireAuthor(DemoIdentity.read(headers));
         var group = new RecipientGroup(UUID.randomUUID().toString(), request.name(), request.recipients(), 1);
         var saved = store.create(group);
         return ResponseEntity.status(saved.created() ? HttpStatus.CREATED : HttpStatus.OK).body(saved.group());
     }
 
     @PutMapping("/{id}")
-    RecipientGroup update(@PathVariable String id, @RequestBody ChangeMembers request) {
+    RecipientGroup update(@PathVariable String id, @RequestBody ChangeMembers request, @RequestHeader HttpHeaders headers) {
+        Actor.requireAuthor(DemoIdentity.read(headers));
         if (request.version() == null || request.version() < 1) throw invalidVersion();
         return store.update(id, request.version(), request.recipients());
     }
 
     @DeleteMapping("/{id}")
-    RecipientGroup delete(@PathVariable String id, @RequestParam(required = false) String version) {
+    RecipientGroup delete(@PathVariable String id, @RequestParam(required = false) String version,
+                          @RequestHeader HttpHeaders headers) {
+        Actor.requireAuthor(DemoIdentity.read(headers));
         if (version == null || !version.matches("[1-9][0-9]{0,18}")) throw invalidVersion();
         try {
             return store.delete(id, Long.parseLong(version));
