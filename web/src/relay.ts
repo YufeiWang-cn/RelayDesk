@@ -16,6 +16,22 @@ export const receiptLabels = {
   WAITING: '待发送', BLOCKED: '已拦截', DELIVERED: '已送达', FAILED: '发送失败',
 }
 export type ReceiptStatus = keyof typeof receiptLabels
+export interface Group {
+  id: string
+  name: string
+  recipients: string[]
+  version: number
+}
+export function recipientStats(entries: string[]) {
+  const unique = [...new Set(entries)]
+  const invalid = entries.filter(r => !/^demo-(?!000)\d{3}$/.test(r)).length
+  const blocked = unique.filter(r => r === 'demo-013' || r === 'demo-099').length
+  let problem = ''
+  if (entries.length > 100) problem = '最多可输入 100 项，请减少收件人数量。'
+  else if (invalid) problem = '有 ' + invalid + ' 项编号无效，请使用 demo-001 至 demo-999。'
+  else if (blocked && blocked === unique.length) problem = '所有收件人均会被拦截，请添加其他虚拟编号。'
+  return { unique, invalid, blocked, problem }
+}
 export interface Template {
   id: string
   name: string
@@ -66,12 +82,12 @@ export class ApiError extends Error {
     this.status = status
   }
 }
-export async function request<T>(path: string, body?: unknown, key?: string): Promise<T> {
+export async function request<T>(path: string, body?: unknown, key?: string, method?: 'PUT' | 'DELETE'): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
     const response = await fetch('/api/' + path, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: {
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),

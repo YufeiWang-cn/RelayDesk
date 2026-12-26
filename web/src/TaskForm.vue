@@ -3,7 +3,8 @@ import { computed, ref } from 'vue'
 import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
-import { ApiError, canEditDraft, channels, rejectionReason, request, type Channel, type Task, type Template } from './relay'
+import RecipientGroups from './RecipientGroups.vue'
+import { ApiError, canEditDraft, channels, recipientStats, rejectionReason, request, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
@@ -30,22 +31,18 @@ const choices = computed(() => {
 const selected = computed(() => choices.value.find(t => t.id === templateId.value))
 const recipients = ref(original?.receipts.map(r => r.recipient).join(', ') ?? '')
 const entries = computed(() => recipients.value.split(/[\s,，、;；]+/).filter(Boolean))
-const invalid = computed(() => entries.value.filter(r => !/^demo-(?!000)\d{3}$/.test(r)))
-const unique = computed(() => new Set(entries.value).size)
-const blocked = computed(() => new Set(entries.value.filter(r => r === 'demo-013' || r === 'demo-099')).size)
-const problem = computed(() => {
-  if (entries.value.length > 100) return '最多可输入 100 项，请减少收件人数量。'
-  if (invalid.value.length) return '有 ' + invalid.value.length + ' 项编号无效，请使用 demo-001 至 demo-999。'
-  if (blocked.value && blocked.value === unique.value) return '所有收件人均会被拦截，请添加其他虚拟编号。'
-  return ''
-})
+const stats = computed(() => recipientStats(entries.value))
+const unique = computed(() => stats.value.unique.length)
+const blocked = computed(() => stats.value.blocked)
+const problem = computed(() => stats.value.problem)
+const managingGroup = ref(false)
 const busy = ref(false)
 const stale = ref(false)
 const error = ref('')
 let previousPayload = ''
 let key = ''
 async function submit() {
-  if (busy.value || stale.value || (original && !canEditDraft(original))) return
+  if (busy.value || managingGroup.value || stale.value || (original && !canEditDraft(original))) return
   error.value = ''
   if (!title.value.trim()) { error.value = '请填写任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
@@ -84,13 +81,13 @@ async function submit() {
 </script>
 
 <template>
-  <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || (stale && loading)" @close="emit('close')">
+  <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
     <form id="new-task" @submit.prevent="submit">
       <div v-if="original?.revisionOf" class="rejection-note">
         <strong>上一版驳回原因</strong>
         <p>{{ rejectionReason(previousVersion) }}</p>
       </div>
-      <fieldset :disabled="busy">
+      <fieldset :disabled="busy || managingGroup">
         <label for="title">任务名称 <small>{{ titleCount }} / 60</small></label>
         <input id="title" v-model="title" placeholder="输入便于识别的名称" required autofocus/>
         <label for="template">消息模板</label>
@@ -112,16 +109,18 @@ async function submit() {
         </p>
       </fieldset>
     </form>
+    <RecipientGroups :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
+      @append="recipients = $event.join(', '); error = ''"/>
     <template #footer>
       <div v-if="error" class="notice error" role="alert"><CircleAlert/>{{ error }}</div>
       <template v-if="stale && loadError">
         <div class="notice error" role="alert"><CircleAlert/>{{ loadError }}</div>
         <button type="button" class="btn" :disabled="loading" @click="emit('conflict')">重试刷新</button>
       </template>
-      <button v-else type="button" class="btn" :disabled="busy || (stale && loading)" @click="emit('close')">
+      <button v-else type="button" class="btn" :disabled="busy || managingGroup || (stale && loading)" @click="emit('close')">
         {{ stale ? '返回核对最新任务' : '取消' }}
       </button>
-      <button type="submit" form="new-task" class="btn primary" :disabled="busy || stale || !!problem">
+      <button type="submit" form="new-task" class="btn primary" :disabled="busy || managingGroup || stale || !!problem">
         <RefreshCw v-if="busy" class="spin"/><Save v-else-if="original"/><FilePlus2 v-else/>
         {{ original ? '保存修改' : '创建草稿' }}
       </button>

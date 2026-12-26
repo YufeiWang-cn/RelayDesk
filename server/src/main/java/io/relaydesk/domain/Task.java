@@ -21,8 +21,6 @@ public record Task(
         String sourceTaskId,
         String revisionOf
 ) {
-    private static final int MAX_RECIPIENTS = 100;
-
     public Task {
         if (id == null || id.isBlank() || templateId == null || templateId.isBlank()
                 || channel == null || content == null || content.isBlank() || status == null
@@ -50,20 +48,8 @@ public record Task(
             throw new IllegalArgumentException("请选择模板");
         }
         return new Task(id, title, template.id(), template.channel(), template.content(),
-                Status.DRAFT, 1, now, now, prepare(recipients), List.of(new Event(Action.CREATE, now, "")), null, null);
-    }
-
-    private static List<Receipt> prepare(List<String> recipients) {
-        if (recipients == null || recipients.isEmpty() || recipients.size() > MAX_RECIPIENTS) {
-            throw new IllegalArgumentException("收件人须为 1 至 100 项");
-        }
-
-        // Normalize before deduplication and retain the first occurrence of each recipient.
-        List<Receipt> receipts = recipients.stream().map(Receipt::prepare).distinct().toList();
-        if (receipts.stream().noneMatch(r -> r.status() == ReceiptStatus.WAITING)) {
-            throw new IllegalArgumentException("全部收件人均被拦截");
-        }
-        return receipts;
+                Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
+                List.of(new Event(Action.CREATE, now, "")), null, null);
     }
 
     public Task edit(long expectedVersion, String newTitle, Template template,
@@ -76,7 +62,7 @@ public record Task(
             throw new IllegalArgumentException("请选择模板");
         }
         String normalized = normalizeTitle(newTitle);
-        List<Receipt> nextReceipts = prepare(recipients);
+        List<Receipt> nextReceipts = Receipt.prepareAll(recipients);
         boolean templateChanged = !templateId.equals(template.id());
         List<String> changes = new ArrayList<>();
         if (!title.equals(normalized)) changes.add("任务名称");
@@ -97,7 +83,7 @@ public record Task(
         if (status != Status.REJECTED || sourceTaskId != null) {
             throw new IllegalStateException("仅被驳回的普通任务可以创建修订草稿");
         }
-        List<Receipt> prepared = prepare(receipts.stream().map(Receipt::recipient).toList());
+        List<Receipt> prepared = Receipt.prepareAll(receipts.stream().map(Receipt::recipient).toList());
         return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
                 prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿")), null, id);
     }
