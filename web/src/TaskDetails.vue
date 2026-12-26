@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowRight, CircleAlert, CircleCheck, Clock, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
@@ -33,6 +33,9 @@ const events = computed(() => [...props.task.events].sort((a, b) => Date.parse(a
 const tab = ref<'events' | 'receipts'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
 const busy = ref(false)
 const confirm = ref<Operation | null>(null)
+const confirmation = ref<HTMLDivElement>()
+const resultMessage = ref<HTMLDivElement>()
+let opener: HTMLButtonElement | null = null
 defineExpose({ hasPendingAction: computed(() => busy.value || !!confirm.value) })
 const scheduleInput = ref('')
 const scheduleIso = computed(() => {
@@ -60,7 +63,14 @@ watch(() => props.task, (task, previous) => {
   }
   stale.value = false
 })
+function preventHeldKey(event: KeyboardEvent) {
+  if (event.repeat && event.target instanceof HTMLButtonElement && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault()
+  }
+}
 function promptFor(action: Operation) {
+  if (confirm.value || busy.value || props.loading || stale.value) return
+  opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
   success.value = ''
   error.value = ''
   if (action === 'SCHEDULE') {
@@ -68,9 +78,17 @@ function promptFor(action: Operation) {
     scheduleInput.value = localTime(suggested.toISOString(), true).replace(' ', 'T')
   }
   confirm.value = action
+  // Start at the input or Back, never the action that commits a decision.
+  nextTick(() => confirmation.value?.querySelector<HTMLElement>('input, textarea, button')?.focus())
+}
+function goBack() {
+  confirm.value = null
+  error.value = ''
+  nextTick(() => opener?.focus())
 }
 async function run(action: Operation) {
   if (busy.value || props.loading || stale.value) return
+  if (action !== 'SUBMIT' && confirm.value !== action) return
   error.value = ''
   success.value = ''
   if (action === 'REJECT' && !note.value.trim()) { error.value = '请填写驳回意见。'; return }
@@ -96,6 +114,7 @@ async function run(action: Operation) {
     success.value = eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
     tab.value = task.status === 'COMPLETED' ? 'receipts' : 'events'
     emit('changed', task)
+    nextTick(() => resultMessage.value?.focus())
   } catch (e) {
     error.value = (e as Error).message
     if (e instanceof ApiError && e.status === 409) {
@@ -179,13 +198,16 @@ async function run(action: Operation) {
         <CircleAlert/>{{ (stale && loadError) || error }}
         <button v-if="stale && !loading" class="text-btn" @click="emit('conflict')">重试刷新</button>
       </div>
-      <div v-if="success" class="notice success" role="status"><CircleCheck/>{{ success }}</div>
-      <template v-if="confirm">
-        <div class="confirm">
+      <div v-if="success" ref="resultMessage" class="notice success" role="status" tabindex="-1"><CircleCheck/>{{ success }}</div>
+      <div v-if="confirm" ref="confirmation" class="action-confirmation" role="group" aria-labelledby="confirm-text"
+        @keydown="preventHeldKey">
+        <div id="confirm-text" class="confirm">
           <template v-if="confirm === 'REJECT'">
             <label for="reason">驳回意见 <small>{{ noteCount }} / 200</small></label>
             <textarea v-model="note" :disabled="busy" id="reason" placeholder="请说明驳回原因" rows="3"></textarea>
           </template>
+          <p v-else-if="confirm === 'APPROVE'">确认初审通过？任务将进入待复核，仍需单独复核。</p>
+          <p v-else-if="confirm === 'CONFIRM'">确认复核通过？任务将进入待发送，可投递 {{ waiting }} 位，已拦截 {{ blocked }} 位。此操作不会立即投递。</p>
           <p v-else-if="confirm === 'DISPATCH'">确认向 {{ waiting }} 位虚拟收件人模拟投递？已拦截 {{ blocked }} 位，不会发送真实消息。</p>
           <template v-else-if="confirm === 'SCHEDULE'">
             <label for="schedule-at">发送时间（本机时间）</label>
@@ -205,7 +227,7 @@ async function run(action: Operation) {
           </template>
           <p v-else>确认取消该任务？已取消的任务无法再次提交。</p>
         </div>
-        <button class="btn" :disabled="busy" @click="confirm = null; error = ''">返回</button>
+        <button class="btn" :disabled="busy" @click="goBack">返回</button>
         <button v-if="confirm === 'RETRY_DRAFT'" class="btn primary" :disabled="busy || loading || !canRetry" @click="run('RETRY_DRAFT')">
           <RefreshCw v-if="busy" class="spin"/>创建重试草稿
         </button>
@@ -215,35 +237,38 @@ async function run(action: Operation) {
         <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'" :disabled="busy || loading" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
         </button>
-      </template>
-      <template v-else-if="primary && !stale">
-        <button class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
-        <button v-if="canEditDraft(task)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
-          <Pencil/>编辑草稿
-        </button>
-        <button v-if="canReject" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
-        <button v-if="task.status === 'APPROVED'" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
-          <Clock/>定时发送
-        </button>
-        <button class="btn primary" :disabled="busy || loading" @click="primary === 'DISPATCH' || primary === 'UNSCHEDULE' ? promptFor(primary) : run(primary)">
-          <RefreshCw v-if="busy" class="spin"/>{{ actionLabels[primary] }}
-        </button>
-      </template>
-      <template v-else>
-        <button class="btn" @click="emit('close')">关闭</button>
-        <button v-if="retryTask && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', retryTask.id)">
-          查看重试任务 <ArrowRight/>
-        </button>
-        <button v-else-if="canRetry && !stale" class="btn primary" :disabled="loading" @click="promptFor('RETRY_DRAFT')">
-          <RotateCcw/>重试失败项
-        </button>
-        <button v-else-if="revisionTask && task.status === 'REJECTED' && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', revisionTask.id)">
-          查看修订任务 <ArrowRight/>
-        </button>
-        <button v-else-if="canRevise && !stale" class="btn primary" :disabled="loading" @click="promptFor('REVISION')">
-          <Pencil/>修订草稿
-        </button>
-      </template>
+      </div>
+      <!-- Reserve the original hit area while the decision is pending, including on touch screens. -->
+      <fieldset class="task-actions" :disabled="!!confirm" @keydown="preventHeldKey">
+        <template v-if="primary && !stale">
+          <button class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
+          <button v-if="canEditDraft(task)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
+            <Pencil/>编辑草稿
+          </button>
+          <button v-if="canReject" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
+          <button v-if="task.status === 'APPROVED'" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
+            <Clock/>定时发送
+          </button>
+          <button :key="primary" class="btn primary" :disabled="busy || loading" @click="primary === 'SUBMIT' ? run(primary) : promptFor(primary)">
+            <RefreshCw v-if="busy && !confirm" class="spin"/>{{ actionLabels[primary] }}
+          </button>
+        </template>
+        <template v-else>
+          <button class="btn" @click="emit('close')">关闭</button>
+          <button v-if="retryTask && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', retryTask.id)">
+            查看重试任务 <ArrowRight/>
+          </button>
+          <button v-else-if="canRetry && !stale" class="btn primary" :disabled="loading" @click="promptFor('RETRY_DRAFT')">
+            <RotateCcw/>重试失败项
+          </button>
+          <button v-else-if="revisionTask && task.status === 'REJECTED' && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', revisionTask.id)">
+            查看修订任务 <ArrowRight/>
+          </button>
+          <button v-else-if="canRevise && !stale" class="btn primary" :disabled="loading" @click="promptFor('REVISION')">
+            <Pencil/>修订草稿
+          </button>
+        </template>
+      </fieldset>
     </template>
   </Panel>
 </template>

@@ -58,6 +58,22 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
   color: var(--sub);
 }
 .panel .invalid { color: var(--red) }
+.task-actions, .action-confirmation {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: inherit;
+}
+.action-confirmation {
+  padding: 14px;
+  background: #f7f8fc;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  max-height: max(115px, calc(100dvh - 220px));
+  overflow-y: auto;
+}
 .panel .summary { color: var(--accent) }
 .panel .preview { margin-top: 16px; background: #f7f8fc; border: 1px solid #eceff6; border-radius: 11px; padding: 16px }
 .panel .preview p { margin-top: 12px; color: #3b4862; line-height: 1.8; white-space: pre-wrap }

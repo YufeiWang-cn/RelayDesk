@@ -34,7 +34,7 @@ test('draft · validation, review, delivery and receipts after refresh', async (
   await recipients.fill('demo-001, demo-010，demo-013 demo-001')
   await expect(page.getByText('，已合并 1 项重复编号')).toBeVisible()
   await button(page, '创建草稿').click()
-  for (const action of ['提交初审', '初审通过', '复核通过', '模拟发送']) {
+  for (const action of ['提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送']) {
     await button(page, action).click()
   }
   await expect(page.getByText(/确认向 2 位虚拟收件人模拟投递/)).toBeVisible()
@@ -56,6 +56,7 @@ test('a concurrent review refreshes the stale dialog without overwriting the win
   const review = await request.post('/api/tasks/RD-1008/actions', { data: { action: 'APPROVE', version: 2 } })
   expect(review.status()).toBe(200)
   await button(page, '初审通过').click()
+  await button(page, '确认初审通过').click()
   await expect(page.getByRole('alert')).toContainText('核对最新状态')
   await expect(button(page, '复核通过')).toBeVisible()
   await expect(page.locator('.timeline li')).toHaveCount(3)
@@ -92,7 +93,7 @@ test('retry · reapprove failed recipients only and preserve both histories', as
   await expect(page.locator('.receipt code')).toHaveText([
     'demo-010', 'demo-020', 'demo-030', 'demo-040', 'demo-050', 'demo-060', 'demo-070', 'demo-080',
   ])
-  for (const action of ['提交初审', '初审通过', '复核通过', '模拟发送', '确认模拟发送']) {
+  for (const action of ['提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送', '确认模拟发送']) {
     await button(page, action).click()
   }
   await expect(button(page, '已送达 4')).toBeVisible()
