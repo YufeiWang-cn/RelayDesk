@@ -1,5 +1,6 @@
 package io.relaydesk;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Actor;
@@ -10,6 +11,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -21,8 +23,11 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api")
 class TaskApi {
-    record CreateTask(String title, String templateId, List<String> recipients) {}
-    record EditTask(String title, String templateId, List<String> recipients, Long version) {}
+    // Omit absent variables from the stored request so pre-upgrade idempotency keys still match.
+    record CreateTask(String title, String templateId, List<String> recipients,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> variables) {}
+    record EditTask(String title, String templateId, List<String> recipients, Long version,
+                    Map<String, Object> variables) {}
     record ChangeTask(Action action, Long version, JsonNode note) {
         String noteText() {
             if (note == null || note.isNull()) return null;
@@ -70,7 +75,7 @@ class TaskApi {
         TaskStore.Saved result = store.replay(key, body).orElseGet(() -> {
             Template template = TemplateCatalog.require(request.templateId());
             Task task = Task.create(UUID.randomUUID().toString(), request.title(), template,
-                    request.recipients(), clock.instant(), actor);
+                    request.recipients(), clock.instant(), actor, request.variables());
             return store.insert(key, body, task);
         });
         // Check both ordinary replays and concurrent inserts, without changing historical request keys.
@@ -86,10 +91,11 @@ class TaskApi {
         requireVersion(request.version());
         Task current = store.get(id);
         // A saved draft can outlive its entry in the template catalog.
-        Template template = current.templateId().equals(request.templateId())
+        Template template = current.templateId().equals(request.templateId()) && request.variables() == null
                 ? new Template(current.templateId(), current.templateId(), current.channel(), current.content())
                 : TemplateCatalog.require(request.templateId());
-        Task next = current.edit(request.version(), request.title(), template, request.recipients(), clock.instant(), actor);
+        Task next = current.edit(request.version(), request.title(), template, request.recipients(),
+                clock.instant(), actor, request.variables());
         return next == current ? current : store.replace(next, request.version());
     }
 

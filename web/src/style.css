@@ -284,6 +284,8 @@ tbody tr:hover .task-title strong { color: var(--accent) }
 .templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(306px, 100%), 1fr)); gap: 18px; margin-top: 22px }
 .templates article { padding: 22px; display: flex; flex-direction: column; align-items: flex-start }
 .line { gap: 9px; font-size: 13px; color: #56617c }
+.template-version { padding: 2px 6px; border-radius: 5px; background: #e8ebfb; color: #51599e; font-size: 11px; font-weight: 600 }
+.catalog-variable { color: #525ca9; margin-bottom: 8px; font-size: 12px }
 .templates h2 { margin: 18px 0 9px }
 .templates p { color: #61708a; margin-bottom: 22px; white-space: pre-wrap }
 .templates button { margin-top: auto; gap: 7px }

@@ -76,6 +76,9 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
   overflow-y: auto;
 }
 .panel .summary { color: var(--accent) }
+#template-date { min-width: 0; max-width: 100%; padding-block: 7px }
+.legacy-request { margin-top: 12px; color: #475281; background: var(--soft) }
+.missing-deadline { margin-top: 8px; font-weight: 590 }
 .panel .preview { margin-top: 16px; background: #f7f8fc; border: 1px solid #eceff6; border-radius: 11px; padding: 16px }
 .panel .preview p { margin-top: 12px; color: #3b4862; line-height: 1.8; white-space: pre-wrap }
 .detail-title { align-items: flex-start }
@@ -158,11 +161,13 @@ form > .rejection-note { margin: 0 0 18px }
   .panel { --space: 17px }
   .panel-foot { gap: 8px }
   .panel .btn { padding: 0 12px }
-  .tabs { gap: 16px }
+  .tabs { gap: 12px; flex-wrap: wrap }
   .tabs button { font-size: 13px }
   .timeline time { margin-left: 0; flex-basis: 100% }
 }
 @media (max-width: 360px) {
+  .tabs { gap: 10px }
+  .tabs button { font-size: 12px }
   .panel-foot .edit-task svg, .panel-foot .schedule-btn svg { display: none }
   .panel-foot .btn { padding: 0 9px }
 }

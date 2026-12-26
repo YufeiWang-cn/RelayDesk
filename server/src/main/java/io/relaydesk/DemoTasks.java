@@ -3,6 +3,7 @@ package io.relaydesk;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.Task;
+import io.relaydesk.domain.Template;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -46,7 +47,13 @@ class DemoTasks implements ApplicationRunner {
         Instant created = clock.instant().minusSeconds(age * 60L);
         List<String> recipients = IntStream.rangeClosed(1, count)
                 .mapToObj(i -> String.format(Locale.ROOT, "demo-%03d", i)).toList();
-        Task task = Task.create(id, title, TemplateCatalog.require(template), recipients, created, Actor.AUTHOR);
+        // The rejected survey and the completed event predate the date fields.
+        Template original = switch (template) {
+            case "survey" -> TemplateCatalog.SURVEY_V1;
+            case "event" -> TemplateCatalog.EVENT_V1;
+            default -> TemplateCatalog.require(template);
+        };
+        Task task = Task.create(id, title, original, recipients, created, Actor.AUTHOR);
         for (Action action : actions) {
             String note = action == REJECT ? "请在邀请中补充调研截止日期。" : "";
             Actor actor = switch (action) {

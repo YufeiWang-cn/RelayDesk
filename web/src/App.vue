@@ -306,8 +306,11 @@ onBeforeUnmount(() => {
           </template>
           <div v-else class="templates">
             <article v-for="item in filteredTemplates" :key="item.id">
-              <div class="line"><ChannelIcon :channel="item.channel"/><span>{{ channels[item.channel].name }} · {{ item.channel }}</span></div>
+              <div class="line"><ChannelIcon :channel="item.channel"/><span>{{ channels[item.channel].name }} · {{ item.channel }}</span>
+                <span class="template-version">V{{ item.version }}</span>
+              </div>
               <h2>{{ item.name }}</h2>
+              <small v-if="item.dateVariable" class="catalog-variable">需填写{{ item.dateVariable.label }}</small>
               <p>{{ item.content }}</p>
               <button v-if="canCreate(actor)" class="text-btn" @click="newTask(item.id)">使用模板 <ArrowRight :size="16"/></button>
             </article>
@@ -335,6 +338,9 @@ onBeforeUnmount(() => {
         <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后补发。撤销定时可回到待发送，取消任务则终止流程。</p>
         <h3>驳回后修订</h3>
         <p>被驳回的任务保留原记录，每一版都可创建一份修订草稿，修改后重新审核。失败重试任务不支持修订。</p>
+        <p>打开「修订对比」可核对标题、通道、模板版本、正文和收件人变化。调研修订稿需补齐截止日期后才能提交初审。</p>
+        <h3>模板日期与版本</h3>
+        <p>新建或改用调研、活动模板时，请选择今天（UTC）或之后的日期。旧版普通草稿只改名称或收件人会保留原文。填写或修改日期后，预览将采用当前版本的模板。</p>
         <h3>虚拟收件人</h3>
         <p>每次可输入 1 至 100 项，编号范围为 demo-001 至 demo-999。重复编号会自动合并。</p>
         <h3>模拟结果</h3>

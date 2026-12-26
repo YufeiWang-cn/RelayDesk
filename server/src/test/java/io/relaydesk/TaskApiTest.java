@@ -343,7 +343,12 @@ class TaskApiTest {
         ObjectNode old = json.valueToTree(source);
         old.remove("sourceTaskId");
         old.remove("revisionOf");
-        assertThat(json.treeToValue(old, Task.class)).isEqualTo(source);
+        old.remove("templateVersion");
+        old.remove("variables");
+        Task restored = json.treeToValue(old, Task.class);
+        assertThat(restored.templateVersion()).isOne();
+        assertThat(restored.variables()).isEmpty();
+        assertThat(restored).isEqualTo(source);
     }
 
     @Test

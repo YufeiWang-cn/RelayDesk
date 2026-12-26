@@ -187,12 +187,49 @@ class TaskTest {
         var receipts = new ArrayList<>(original.receipts());
         var events = new ArrayList<>(original.events());
         Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
-                original.content(), original.status(), original.version(), START, START, receipts, events, null, null, null);
+                original.content(), original.status(), original.version(), START, START, receipts, events,
+                null, null, null, original.templateVersion(), original.variables());
         receipts.clear();
         events.clear();
         assertEquals(original, restored);
         assertThrows(UnsupportedOperationException.class, () -> restored.events().clear());
         assertThrows(UnsupportedOperationException.class, () -> restored.receipts().clear());
+        assertThrows(UnsupportedOperationException.class, () -> restored.variables().put("deadline", "2099-12-31"));
+    }
+
+    @Test
+    void aDateAppliesThroughItsUtcDayAndAnUnchangedDateDoesNotReplaceTheSavedText() {
+        Template survey = new Template("survey", "调研", Channel.RCS, "旧正文。", 2, Template.DEADLINE);
+        Template future = new Template("survey", "调研", Channel.RCS, "新版正文。", 3, Template.DEADLINE);
+        var date = Map.of("deadline", "2025-01-01");
+        Task first = Task.create("v2", "反馈", survey, TARGETS, START, AUTHOR, date);
+        assertSame(first, first.edit(1, first.title(), future, TARGETS, START.plusSeconds(5), AUTHOR, date));
+        Task renamed = first.edit(1, "新标题", future, TARGETS, START.plusSeconds(10), AUTHOR, date);
+        assertEquals(2, renamed.templateVersion());
+        assertEquals("旧正文。调研截止日期：2025-01-01。", renamed.content());
+        Instant nextDay = START.plusSeconds(86400);
+        assertEquals(PENDING, renamed.apply(SUBMIT, 2, "", nextDay.minusNanos(1), AUTHOR).status());
+        assertThrows(IllegalStateException.class, () -> renamed.apply(SUBMIT, 2, "", nextDay, AUTHOR));
+        Task updated = renamed.edit(2, renamed.title(), future, TARGETS, nextDay, AUTHOR,
+                Map.of("deadline", "2025-01-02"));
+        assertEquals(3, updated.templateVersion());
+        assertEquals("新版正文。调研截止日期：2025-01-02。", updated.content());
+        assertEquals(PENDING, updated.apply(SUBMIT, 3, "", nextDay, AUTHOR).status());
+    }
+
+    @Test
+    void expiredDateCannotCreateAnUneditableRetryOrSubmitAnExistingOne() {
+        Template template = new Template("event", "活动", Channel.SMS, "报名成功。", 2, Template.EVENT_DATE);
+        Task task = Task.create("event1", "报名", template, TARGETS, START, AUTHOR,
+                Map.of("eventDate", "2025-01-01"));
+        for (Action action : List.of(SUBMIT, APPROVE, CONFIRM, DISPATCH)) task = advance(task, action);
+        Task sent = task;
+        Instant nextDay = START.plusSeconds(86400);
+        Task retry = sent.retryDraft("retry1", sent.version(), nextDay.minusSeconds(1), AUTHOR);
+        assertThrows(IllegalStateException.class, () -> retry.apply(SUBMIT, 1, "", nextDay, AUTHOR));
+        assertThrows(IllegalStateException.class, () -> sent.retryDraft("retry2", sent.version(), nextDay, AUTHOR));
+        assertEquals(COMPLETED, sent.status());
+        assertEquals(DRAFT, retry.status());
     }
 
     @Test

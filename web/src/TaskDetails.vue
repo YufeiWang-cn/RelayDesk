@@ -6,8 +6,9 @@ import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
 import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
+import RevisionComparison from './RevisionComparison.vue'
 import {
-  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleReason, localTime, receiptLabels, rejectionReason, request, stages,
+  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleReason, localTime, needsDeadline, receiptLabels, rejectionReason, request, stages,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
@@ -22,7 +23,15 @@ const emit = defineEmits<{
 type Operation = Action | 'RETRY_DRAFT' | 'REVISION'
 const actor = defineModel<Actor>('actor', { required: true })
 const access = computed(() => taskAccess(props.task, actor.value))
+const missingDeadline = computed(() => needsDeadline(props.task))
+const pastDate = computed(() => {
+  const { deadline, eventDate } = props.task.variables ?? {}
+  const date = deadline || eventDate
+  return !!date && date < new Date().toISOString().slice(0, 10)
+})
+const blockedSubmission = computed(() => props.task.status === 'DRAFT' && (missingDeadline.value || pastDate.value))
 function allowed(action: Operation) {
+  if (action === 'SUBMIT' && blockedSubmission.value) return false
   return action === 'CANCEL' ? access.value.canCancel : access.value.canAct
 }
 const nextStep: Partial<Record<Stage, Action>> = {
@@ -41,11 +50,12 @@ const receipts = computed(() => props.task.receipts.filter(r => filter.value ===
 const waiting = computed(() => props.task.receipts.filter(r => r.status === 'WAITING').length)
 const blocked = computed(() => props.task.receipts.filter(r => r.status === 'BLOCKED').length)
 const failed = computed(() => props.task.receipts.filter(r => r.status === 'FAILED').length)
-const canRetry = computed(() => props.task.status === 'COMPLETED' && !props.task.sourceTaskId &&
+const hasRetryCandidates = computed(() => props.task.status === 'COMPLETED' && !props.task.sourceTaskId &&
   !props.retryTask && failed.value > 0)
+const canRetry = computed(() => hasRetryCandidates.value && !pastDate.value)
 const canRevise = computed(() => props.task.status === 'REJECTED' && !props.task.sourceTaskId && !props.revisionTask)
 const events = computed(() => [...props.task.events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
-const tab = ref<'events' | 'receipts'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
+const tab = ref<'events' | 'receipts' | 'comparison'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
 const busy = ref(false)
 const confirm = ref<Operation | null>(null)
 const confirmation = ref<HTMLDivElement>()
@@ -219,17 +229,24 @@ async function run(action: Operation) {
         <div class="rejection-note">
           <strong>上一版驳回原因</strong>
           <p>{{ rejectionReason(previousVersion) }}</p>
+          <p v-if="missingDeadline" class="missing-deadline">请先编辑草稿，填写调研截止日期后再提交初审。</p>
         </div>
       </template>
       <div class="preview">
         <div class="line">
           <ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }} · {{ currentTemplate?.name || task.templateId }}
+          <span class="template-version">V{{ task.templateVersion ?? 1 }}</span>
         </div>
         <p>{{ task.content }}</p>
       </div>
+      <p v-if="pastDate && task.status === 'DRAFT'" class="actor-hint">
+        {{ task.sourceTaskId ? '模板日期已过，重试草稿不能改写原文或提交初审。' : '模板日期已过，请先编辑草稿更新日期。' }}
+      </p>
+      <p v-else-if="pastDate && hasRetryCandidates" class="actor-hint">模板日期已过，无法按原文重试失败项。</p>
       <div class="tabs">
         <button :class="{ selected: tab === 'events' }" @click="tab = 'events'">操作记录</button>
         <button :class="{ selected: tab === 'receipts' }" @click="tab = 'receipts'">收件人与回执（{{ task.receipts.length }}）</button>
+        <button v-if="previousVersion" :class="{ selected: tab === 'comparison' }" @click="tab = 'comparison'">修订对比</button>
       </div>
       <ol v-if="tab === 'events'" class="timeline">
         <li v-for="(event, i) in events" :key="i">
@@ -241,6 +258,7 @@ async function run(action: Operation) {
           <p v-else-if="event.note">{{ event.note }}</p>
         </li>
       </ol>
+      <RevisionComparison v-else-if="tab === 'comparison' && previousVersion" :before="previousVersion" :after="task" :templates="templates"/>
       <section v-else class="receipts">
         <div class="receipt-filters">
           <button :class="{ sel: filter === 'ALL' }" @click="filter = 'ALL'">全部 {{ task.receipts.length }}</button>
@@ -318,7 +336,7 @@ async function run(action: Operation) {
           <button v-if="task.status === 'APPROVED' && access.canAct" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
             <Clock/>定时发送
           </button>
-          <button v-if="access.canAct" :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
+          <button v-if="access.canAct && !blockedSubmission" :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
             {{ actionLabels[primary] }}
           </button>
           <button v-else class="btn" :disabled="busy || loading" @click="emit('close')">关闭</button>

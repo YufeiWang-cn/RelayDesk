@@ -1,4 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
+import type { Task } from '../src/relay'
 import { topActor } from './actors'
 
 test('retry after a lost response reuses the saved draft and request key', async ({ page }) => {
@@ -119,6 +121,93 @@ test('a lost create survives closing and reloading, without deduplicating new re
   await page.reload()
   await page.getByRole('searchbox').fill(title)
   await expect(page.locator('tbody tr')).toHaveCount(2)
+})
+
+test('a lost V2 survey can be reconciled after UTC midnight only for the original date', async ({ page }) => {
+  const attempts = await loseFirstCreate(page)
+  const deadline = '2099-01-02'
+  const date = page.locator('#template-date')
+  const create = page.getByRole('button', { name: '创建草稿', exact: true })
+  const check = page.getByRole('button', { name: '核对旧请求', exact: true })
+  async function fillSurvey() {
+    await page.getByRole('button', { name: '新建任务', exact: true }).click()
+    await page.locator('#template').selectOption('survey')
+    await page.locator('#title').fill('调研跨日核对')
+    await page.locator('#recipients').fill('demo-206')
+    await date.fill(deadline)
+  }
+
+  // Only the browser clock changes. Both POSTs go to the real service.
+  await page.clock.setFixedTime(new Date('2099-01-02T23:59:59Z'))
+  await page.goto('/')
+  await fillSurvey()
+  await create.click()
+  await expect(page.getByRole('alert')).toContainText('创建结果未确认')
+  expect(attempts[0].status).toBe(201)
+  expect(attempts[0].key).toBeTruthy()
+
+  await page.clock.setFixedTime(new Date('2099-01-03T00:00:01Z'))
+  await page.reload()
+  await fillSurvey()
+  await expect(create).toBeDisabled()
+  await expect(check).toBeEnabled()
+  await date.fill('2099-01-01')
+  await expect(create).toBeDisabled()
+  await expect(check).toHaveCount(0)
+  await date.fill('2099-01-04')
+  await expect(create).toBeEnabled()
+  await expect(check).toHaveCount(0)
+  expect(attempts).toHaveLength(1)
+
+  await date.fill(deadline)
+  await expect(create).toBeDisabled()
+  await check.click()
+  await expect(page.locator('.detail .task-id')).toHaveText(attempts[0].id)
+  await expect(page.locator('.detail .template-version')).toHaveText('V2')
+  await expect(page.locator('.detail .preview p')).toContainText('调研截止日期：' + deadline + '。')
+  await expect(page.locator('.detail')).toContainText('模板日期已过，请先编辑草稿更新日期')
+  await expect(page.getByRole('button', { name: '提交初审', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '编辑草稿', exact: true })).toBeEnabled()
+  expect(attempts).toHaveLength(2)
+  expect(attempts[1]).toEqual({ ...attempts[0], status: 200 })
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(attempts[0].key)
+})
+
+test('a pending V1 survey can be checked without inventing a deadline for the original request', async ({ page }) => {
+  const data = { title: '旧版调研创建结果核对', templateId: 'survey', recipients: ['demo-205'] }
+  const legacyKey = 'relaydesk.pending-create.v1.' + createHash('sha256').update(JSON.stringify(data)).digest('hex')
+  const requestId = randomUUID()
+  await page.goto('/')
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, value), { key: legacyKey, value: requestId })
+  await page.reload()
+  await page.getByRole('button', { name: '新建任务', exact: true }).click()
+  await page.locator('#template').selectOption(data.templateId)
+  await page.locator('#title').fill(data.title)
+  await page.locator('#recipients').fill(data.recipients[0])
+  await expect(page.locator('#template-date')).toHaveValue('')
+
+  // The current service cannot create a V1 survey. Replay an old response using the seeded V1 copy.
+  const old: Task = await (await page.request.get('/api/tasks/RD-1002')).json()
+  const replay = {
+    ...old, id: randomUUID(), title: data.title, version: 1, status: 'DRAFT', updatedAt: old.createdAt,
+    receipts: [{ recipient: data.recipients[0], status: 'WAITING' }],
+    events: [{ action: 'CREATE', actor: 'AUTHOR', at: old.createdAt, note: '' }],
+  }
+  await page.route('**/api/tasks', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({ status: 200, json: replay })
+  })
+  const [check] = await Promise.all([
+    page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/tasks')),
+    page.getByRole('button', { name: '核对旧请求', exact: true }).click(),
+  ])
+  expect(check.headers()['idempotency-key']).toBe(requestId)
+  expect(check.headers()['x-relay-actor']).toBe('AUTHOR')
+  expect(check.postDataJSON()).toEqual(data)
+  await expect(page.locator('.detail .task-id')).toHaveText(replay.id)
+  await expect(page.locator('.detail .preview p')).toHaveText(old.content)
+  await expect(page.locator('.detail .template-version')).toContainText('V1')
+  expect(await page.evaluate(key => sessionStorage.getItem(key), legacyKey)).toBeNull()
 })
 
 test('the tab can retry after closing the form when session storage is denied', async ({ page }) => {

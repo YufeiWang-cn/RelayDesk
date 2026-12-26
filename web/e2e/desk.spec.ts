@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { Task, Template } from '../src/relay'
 import { actorHeaders, createDraft, detailActor } from './actors'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -195,11 +196,22 @@ test('concurrent draft edits retain unsaved input without overwriting the newer 
   await expect(page.locator('#recipients')).toHaveValue('demo-002')
 })
 
-test('revision · preserve rejection, edit a new draft and start a fresh review', async ({ page }) => {
+test('revision · add the requested survey deadline without rewriting the rejected V1 task', async ({ page, request }) => {
+  const original: Task = await (await request.get('/api/tasks/RD-1002')).json()
+  expect(original).toMatchObject({ templateId: 'survey', templateVersion: 1, status: 'REJECTED' })
+  expect(original.variables).toEqual({})
+  const templates: Template[] = await (await request.get('/api/templates')).json()
+  const survey = templates.find(template => template.id === 'survey')!
+  expect(survey).toMatchObject({ version: 2, dateVariable: { key: 'deadline', label: '调研截止日期' } })
+  const deadline = '2099-12-31'
+  const revisedContent = survey.content + '调研截止日期：' + deadline + '。'
+
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
   await search(page).fill('RD-1002')
   await button(page, '查看 体验日满意度调研').click()
+  await expect(page.locator('.detail .preview p')).toHaveText(original.content)
+  await expect(page.locator('.detail .template-version')).toContainText('V1')
   await button(page, '修订草稿').click()
   const reason = '请在邀请中补充调研截止日期。'
   await expect(page.locator('.confirm .rejection-note')).toContainText(reason)
@@ -207,16 +219,41 @@ test('revision · preserve rejection, edit a new draft and start a fresh review'
   await expect(page.locator('.detail-title')).toContainText('草稿')
   await expect(page.locator('.task-source')).toContainText('RD-1002')
   await expect(page.locator('.timeline li')).toHaveCount(1)
+  await expect(page.locator('.missing-deadline')).toContainText('请先编辑草稿，填写调研截止日期')
+  await expect(button(page, '提交初审')).toHaveCount(0)
+  const path = '/api/tasks/' + await page.locator('dialog .task-id').innerText()
+  const draft: Task = await (await request.get(path)).json()
+  const premature = await request.post(path + '/actions', {
+    headers: actorHeaders('AUTHOR'), data: { action: 'SUBMIT', version: draft.version },
+  })
+  expect(premature.status()).toBe(409)
+  expect(await (await request.get(path)).json()).toEqual(draft)
+
   await button(page, '编辑草稿').click()
   await expect(page.locator('form .rejection-note')).toContainText(reason)
   await expect(page.locator('#template')).toHaveValue('survey')
   await page.locator('#title').fill('调研邀请修订版')
+  await expect(page.locator('#template-date')).toHaveValue('')
+  await expect(button(page, '保存修改')).toBeDisabled()
+  await page.locator('#template-date').fill(deadline)
+  await expect(page.locator('form .preview p')).toHaveText(revisedContent)
   await button(page, '保存修改').click()
+  await expect(page.locator('.detail .preview p')).toHaveText(revisedContent)
+  await expect(page.locator('.detail .template-version')).toContainText('V2')
+  await expect(page.locator('.missing-deadline')).toHaveCount(0)
   await button(page, '提交初审').click()
   await button(page, '确认提交初审').click()
   await expect(page.locator('.detail-title')).toContainText('待初审')
+  const submitted: Task = await (await request.get(path)).json()
+  expect(submitted).toMatchObject({
+    revisionOf: original.id, templateId: 'survey', templateVersion: 2, content: revisedContent, status: 'PENDING',
+  })
+  expect(submitted.variables).toEqual({ deadline })
+  expect(await (await request.get('/api/tasks/RD-1002')).json()).toEqual(original)
+
   await button(page, '查看上一版').click()
   await expect(page.locator('.detail-title')).toContainText('已驳回')
+  await expect(page.locator('.detail .preview p')).toHaveText(original.content)
   await expect(page.locator('.timeline')).toContainText(reason)
   await expect(button(page, '修订草稿')).toHaveCount(0)
   await page.reload()
@@ -226,4 +263,11 @@ test('revision · preserve rejection, edit a new draft and start a fresh review'
   await expect(page.locator('.detail-title')).toContainText('调研邀请修订版')
   await expect(page.locator('.detail-title')).toContainText('待初审')
   await expect(page.locator('.timeline li')).toHaveCount(3)
+  await detailActor(page).selectOption('REVIEWER')
+  await button(page, '修订对比').click()
+  const comparison = page.locator('.revision-comparison')
+  await expect(comparison.locator('.before-content')).toHaveText(original.content)
+  await expect(comparison.locator('.after-content')).toHaveText(revisedContent)
+  await expect(comparison).toContainText('V1')
+  await expect(comparison).toContainText('V2')
 })

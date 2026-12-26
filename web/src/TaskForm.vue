@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
 import { canCreate, type Actor } from './actors'
-import { beginDraftRequest, finishDraftRequest } from './pendingDraft'
-import { ApiError, canEditDraft, channels, recipientStats, rejectionReason, request, type Channel, type Task, type Template } from './relay'
+import { beginDraftRequest, findDraftRequest, finishDraftRequest } from './pendingDraft'
+import { ApiError, canEditDraft, channels, needsDeadline, recipientStats, rejectionReason, request, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
@@ -19,18 +19,40 @@ const title = ref(original?.title ?? '')
 const titleCount = computed(() => Array.from(title.value.trim()).length)
 const templateId = ref(original?.templateId || props.initialId || props.templates.find(t => t.channel === props.initialChannel)?.id || props.templates[0]?.id || '')
 const choices = computed(() => {
-  if (!original) return props.templates
-  const items = [...props.templates]
-  const index = items.findIndex(t => t.id === original.templateId)
-  const snapshot = {
-    id: original.templateId, name: items[index]?.name || original.templateId,
+  if (!original || props.templates.some(item => item.id === original.templateId)) return props.templates
+  return [{
+    id: original.templateId, name: original.templateId, version: original.templateVersion ?? 1, dateVariable: null,
     channel: original.channel, content: original.content,
-  }
-  if (index < 0) items.unshift(snapshot)
-  else items[index] = snapshot
-  return items
+  }, ...props.templates]
 })
 const selected = computed(() => choices.value.find(t => t.id === templateId.value))
+const variable = computed(() => selected.value?.dateVariable)
+const sameTemplate = computed(() => original?.templateId === templateId.value)
+const savedDate = computed(() => sameTemplate.value && variable.value ? original?.variables?.[variable.value.key] ?? '' : '')
+const dateValue = ref('')
+watch(templateId, () => { dateValue.value = savedDate.value }, { immediate: true })
+const optionalDate = computed(() => original && sameTemplate.value && (original.templateVersion ?? 1) === 1 &&
+  !savedDate.value && !needsDeadline(original))
+const useSnapshot = computed(() => sameTemplate.value && dateValue.value === savedDate.value)
+const preview = computed(() => {
+  const item = selected.value
+  if (original && useSnapshot.value) {
+    return { channel: original.channel, content: original.content, version: original.templateVersion ?? 1 }
+  }
+  if (!item) return
+  const suffix = variable.value && dateValue.value ? variable.value.label + '：' + dateValue.value + '。' : ''
+  return { channel: item.channel, content: item.content + suffix, version: item.version }
+})
+const utcToday = () => new Date().toISOString().slice(0, 10)
+function validateDate() {
+  if (!variable.value) return ''
+  const value = dateValue.value
+  if (!value) return optionalDate.value ? '' : '请填写' + variable.value.label + '。'
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '年份须为四位数字。'
+  if (value !== savedDate.value && value < utcToday()) return variable.value.label + '不能早于今天（UTC）。'
+  return ''
+}
+const dateProblem = computed(validateDate)
 const recipients = ref(original?.receipts.map(r => r.recipient).join(', ') ?? '')
 const entries = computed(() => recipients.value.split(/[\s,，、;；]+/).filter(Boolean))
 const stats = computed(() => recipientStats(entries.value))
@@ -41,17 +63,33 @@ const managingGroup = ref(false)
 const busy = ref(false)
 const stale = ref(false)
 const error = ref('')
-async function submit() {
+const baseBody = computed(() => ({ title: title.value.trim(), templateId: templateId.value, recipients: entries.value }))
+const requestBody = computed(() => variable.value && dateValue.value && !useSnapshot.value
+  ? { ...baseBody.value, variables: { [variable.value.key]: dateValue.value } }
+  : baseBody.value)
+const recoveryKey = ref('')
+// Missing V1 dates and dates that passed while offline must still allow exact replays.
+watch(requestBody, async (body, _, onCleanup) => {
+  recoveryKey.value = ''
+  if (original || !variable.value || !body.title || !body.recipients.length || problem.value) return
+  let outdated = false
+  onCleanup(() => { outdated = true })
+  const pending = await findDraftRequest(props.actor, body)
+  if (!outdated && pending) recoveryKey.value = pending.key
+}, { immediate: true })
+async function submit(recover = false) {
   const actor = props.actor
   if (busy.value || managingGroup.value || stale.value || !canCreate(actor) || (original && !canEditDraft(original, actor))) return
   error.value = ''
   if (!title.value.trim()) { error.value = '请填写任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
   if (!selected.value) { error.value = '请选择消息模板。'; return }
+  if (!recover && validateDate()) { error.value = validateDate(); return }
+  if (recover && (!recoveryKey.value || original || !variable.value)) return
   if (!entries.value.length) { error.value = '请添加至少一位收件人。'; return }
   if (problem.value) return
   busy.value = true
-  const body = { title: title.value.trim(), templateId: templateId.value, recipients: entries.value }
+  const body = requestBody.value
   let pending: Awaited<ReturnType<typeof beginDraftRequest>> | undefined
   try {
     if (original) {
@@ -61,7 +99,16 @@ async function submit() {
       emit('edited', task)
       return
     }
-    pending = await beginDraftRequest(actor, body)
+    if (recover) {
+      pending = await findDraftRequest(actor, body)
+      if (!pending || pending.key !== recoveryKey.value) {
+        recoveryKey.value = ''
+        error.value = '旧请求标识已失效，请刷新核对已有任务。'
+        return
+      }
+    } else {
+      pending = await beginDraftRequest(actor, body)
+    }
     const task = await request<Task>('tasks', { actor, body, key: pending.key })
     if (!task?.id) throw new ApiError('未收到有效的任务编号。', 0)
     finishDraftRequest(pending)
@@ -71,8 +118,10 @@ async function submit() {
     if (pending) {
       if (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409)) {
         finishDraftRequest(pending)
+        recoveryKey.value = ''
       } else {
-        error.value = '创建结果未确认，请保持内容不变，点击「创建草稿」重试。' +
+        if (variable.value && body === requestBody.value) recoveryKey.value = pending.key
+        error.value = '创建结果未确认，请保持内容不变，点击「' + (recoveryKey.value ? '核对旧请求' : '创建草稿') + '」重试。' +
           (pending.persisted ? '本标签页刷新后，使用相同身份和内容重试可复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
       }
     }
@@ -89,7 +138,7 @@ async function submit() {
 
 <template>
   <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
-    <form id="new-task" @submit.prevent="submit">
+    <form id="new-task" @submit.prevent="submit()">
       <div v-if="original?.revisionOf" class="rejection-note">
         <strong>上一版驳回原因</strong>
         <p>{{ rejectionReason(previousVersion) }}</p>
@@ -101,9 +150,21 @@ async function submit() {
         <select id="template" v-model="templateId" required>
           <option v-for="item in choices" :key="item.id" :value="item.id">{{ channels[item.channel].name }} · {{ item.name }}</option>
         </select>
-        <div class="preview" v-if="selected">
-          <div class="line"><ChannelIcon :channel="selected.channel"/>{{ channels[selected.channel].name }}预览</div>
-          <p>{{ selected.content }}</p>
+        <template v-if="variable">
+          <label for="template-date">{{ variable.label }}<small>{{ optionalDate ? '可选' : '必填' }}</small></label>
+          <input id="template-date" :key="templateId" type="date" v-model="dateValue" :required="!optionalDate"
+            :min="original && dateValue !== savedDate ? utcToday() : undefined" max="9999-12-31"/>
+          <p v-if="dateValue && dateProblem && !recoveryKey" class="invalid" role="alert">{{ dateProblem }}</p>
+          <p v-else class="hint">
+            {{ optionalDate ? '留空保留 V1 原文，填写日期后升级至当前模板。' : '请填写' + variable.label + '。' }}
+            可选日期从 {{ utcToday() }}（UTC）起。
+          </p>
+        </template>
+        <div class="preview" v-if="preview">
+          <div class="line"><ChannelIcon :channel="preview.channel"/>{{ channels[preview.channel].name }}预览
+            <span class="template-version">V{{ preview.version }}</span>
+          </div>
+          <p>{{ preview.content }}</p>
         </div>
         <label for="recipients">虚拟收件人
           <button type="button" class="text-btn" :disabled="!!recipients.trim()" @click="recipients = 'demo-001, demo-002, demo-010, demo-013, demo-025'">填入示例</button>
@@ -115,6 +176,10 @@ async function submit() {
           共 {{ unique }} 位收件人<span v-if="unique < entries.length">，已合并 {{ entries.length - unique }} 项重复编号</span><span v-if="blocked">，其中 {{ blocked }} 位将被拦截</span>
         </p>
       </fieldset>
+      <div v-if="recoveryKey" class="notice legacy-request">
+        <span>发现相同内容的待确认请求。请先核对原任务，修改日期会另建任务。</span>
+        <button type="button" class="text-btn" :disabled="busy || managingGroup" @click="submit(true)">核对旧请求</button>
+      </div>
     </form>
     <RecipientGroups v-if="canCreate(actor)" :actor="actor" :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
       @append="recipients = $event.join(', '); error = ''"/>
@@ -127,7 +192,7 @@ async function submit() {
       <button v-else type="button" class="btn" :disabled="busy || managingGroup || (stale && loading)" @click="emit('close')">
         {{ stale ? '返回核对最新任务' : '取消' }}
       </button>
-      <button type="submit" form="new-task" class="btn primary" :disabled="busy || managingGroup || stale || !!problem">
+      <button type="submit" form="new-task" class="btn primary" :disabled="busy || managingGroup || stale || !!problem || !!dateProblem">
         <RefreshCw v-if="busy" class="spin"/><Save v-else-if="original"/><FilePlus2 v-else/>
         {{ original ? '保存修改' : '创建草稿' }}
       </button>

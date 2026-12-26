@@ -1,8 +1,11 @@
 package io.relaydesk.domain;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Immutable snapshot of a simulated send, including the template content at creation time. */
@@ -20,12 +23,17 @@ public record Task(
         List<Event> events,
         String sourceTaskId,
         String revisionOf,
-        Instant scheduledAt
+        Instant scheduledAt,
+        int templateVersion,
+        Map<String, String> variables
 ) {
     public Task {
+        // Earlier snapshots already contain the complete V1 body. Never rebuild them from the catalog.
+        if (templateVersion == 0 && variables == null) templateVersion = 1;
+        variables = variables == null ? Map.of() : Map.copyOf(variables);
         if (id == null || id.isBlank() || templateId == null || templateId.isBlank()
                 || channel == null || content == null || content.isBlank() || status == null
-                || version < 1 || createdAt == null || updatedAt == null) {
+                || version < 1 || templateVersion < 1 || createdAt == null || updatedAt == null) {
             throw new IllegalArgumentException("任务信息不完整");
         }
         if (sourceTaskId != null && revisionOf != null) {
@@ -65,17 +73,29 @@ public record Task(
 
     public static Task create(String id, String title, Template template, List<String> recipients,
                               Instant now, Actor actor) {
+        return create(id, title, template, recipients, now, actor, null);
+    }
+
+    public static Task create(String id, String title, Template template, List<String> recipients,
+                              Instant now, Actor actor, Map<String, ?> inputs) {
         Actor.requireAuthor(actor);
         if (template == null) {
             throw new IllegalArgumentException("请选择模板");
         }
-        return new Task(id, title, template.id(), template.channel(), template.content(),
+        Template.Rendered message = template.render(inputs, now);
+        return new Task(id, title, template.id(), template.channel(), message.content(),
                 Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
-                List.of(new Event(Action.CREATE, now, "", actor)), null, null, null);
+                List.of(new Event(Action.CREATE, now, "", actor)), null, null, null,
+                template.version(), message.variables());
     }
 
     public Task edit(long expectedVersion, String newTitle, Template template,
                      List<String> recipients, Instant now, Actor actor) {
+        return edit(expectedVersion, newTitle, template, recipients, now, actor, null);
+    }
+
+    public Task edit(long expectedVersion, String newTitle, Template template,
+                     List<String> recipients, Instant now, Actor actor, Map<String, ?> inputs) {
         requireVersion(expectedVersion);
         if (status != Status.DRAFT || sourceTaskId != null) {
             throw new IllegalStateException("仅未提交的普通草稿可以编辑");
@@ -87,17 +107,23 @@ public record Task(
         String normalized = normalizeTitle(newTitle);
         List<Receipt> nextReceipts = Receipt.prepareAll(recipients);
         boolean templateChanged = !templateId.equals(template.id());
+        // Omitted or identical values preserve the exact saved message, even after catalog changes.
+        Template.Rendered message = templateChanged || inputs != null
+                ? template.render(inputs, now) : new Template.Rendered(content, variables);
+        boolean variablesChanged = !variables.equals(message.variables());
+        boolean refresh = templateChanged || variablesChanged;
         List<String> changes = new ArrayList<>();
         if (!title.equals(normalized)) changes.add("任务名称");
         if (templateChanged) changes.add("消息模板");
+        if (variablesChanged) changes.add("模板变量");
         if (!receipts.equals(nextReceipts)) changes.add("收件人");
         if (changes.isEmpty()) return this;
 
-        // A title or recipient edit must not silently refresh a template snapshot.
         Event edit = new Event(Action.EDIT, now, "已修改" + String.join("、", changes), actor);
-        return new Task(id, normalized, template.id(), templateChanged ? template.channel() : channel,
-                templateChanged ? template.content() : content, status, version + 1,
-                createdAt, now, nextReceipts, append(edit), null, revisionOf, null);
+        return new Task(id, normalized, template.id(), refresh ? template.channel() : channel,
+                refresh ? message.content() : content, status, version + 1,
+                createdAt, now, nextReceipts, append(edit), null, revisionOf, null,
+                refresh ? template.version() : templateVersion, message.variables());
     }
 
     /** A rejection remains final. Its successor has a separate identity and review history. */
@@ -109,7 +135,8 @@ public record Task(
         requireOwner(actor);
         List<Receipt> prepared = Receipt.prepareAll(receipts.stream().map(Receipt::recipient).toList());
         return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
-                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿", actor)), null, id, null);
+                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿", actor)), null, id, null,
+                templateVersion, variables);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
@@ -126,12 +153,14 @@ public record Task(
         if (failed.isEmpty()) {
             throw new IllegalStateException("没有需要重试的失败回执");
         }
+        requireCurrentDate(now, "模板日期已过，不能按原文重试");
         String prefix = "重试 · ";
         int remaining = 60 - prefix.codePointCount(0, prefix.length());
         int length = Math.min(remaining, title.codePointCount(0, title.length()));
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项", actor)), id, null, null);
+                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项", actor)), id, null, null,
+                templateVersion, variables);
     }
 
     private void requireVersion(long expectedVersion) {
@@ -151,7 +180,7 @@ public record Task(
         requireOwner(actor);
         Event event = new Event(Action.SCHEDULE, now, due.toString(), actor);
         return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
-                createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due);
+                createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due, templateVersion, variables);
     }
 
     public Task dispatchDue(Instant now) {
@@ -175,7 +204,22 @@ public record Task(
             }
             default -> requireOwner(actor);
         }
+        if (action == Action.SUBMIT) {
+            if (revisionOf != null && templateId.equals("survey") && !variables.containsKey(Template.DEADLINE.key())) {
+                throw new IllegalStateException("请先编辑修订草稿，补充调研截止日期");
+            }
+            requireCurrentDate(now, "模板日期已过，无法提交初审");
+        }
         return transition(action, next, note, now, actor);
+    }
+
+    private void requireCurrentDate(Instant now, String message) {
+        if (now == null) throw new IllegalArgumentException("缺少操作时间");
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
+        for (Template.DateVariable field : List.of(Template.DEADLINE, Template.EVENT_DATE)) {
+            String value = variables.get(field.key());
+            if (value != null && LocalDate.parse(value).isBefore(today)) throw new IllegalStateException(message);
+        }
     }
 
     private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor) {
@@ -185,7 +229,7 @@ public record Task(
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
-                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf, null);
+                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf, null, templateVersion, variables);
     }
 
     private List<Event> append(Event event) {

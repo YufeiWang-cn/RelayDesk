@@ -38,6 +38,8 @@ export interface Template {
   name: string
   channel: Channel
   content: string
+  version: number
+  dateVariable: { key: string, label: string } | null
 }
 export interface Task {
   id: string
@@ -46,6 +48,8 @@ export interface Task {
   scheduledAt?: string | null
   title: string
   templateId: string
+  templateVersion?: number
+  variables?: Record<string, string>
   channel: Channel
   content: string
   status: Stage
@@ -54,6 +58,9 @@ export interface Task {
   updatedAt: string
   receipts: { recipient: string, status: ReceiptStatus }[]
   events: { action: string, at: string, note: string, actor?: EventActor }[]
+}
+export function needsDeadline(task: Task) {
+  return task.status === 'DRAFT' && !!task.revisionOf && task.templateId === 'survey' && !task.variables?.deadline
 }
 export function canEditDraft(task: Task, actor: Actor) {
   return task.status === 'DRAFT' && !task.sourceTaskId && taskAccess(task, actor).canAct
