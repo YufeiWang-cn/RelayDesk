@@ -4,15 +4,16 @@ import { ArrowRight, CircleAlert, CircleCheck, Pencil, RefreshCw, RotateCcw } fr
 import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
 import {
-  actionLabels, ApiError, canEditDraft, channels, eventLabels, localTime, receiptLabels, request, stages,
+  actionLabels, ApiError, canEditDraft, channels, eventLabels, localTime, receiptLabels, rejectionReason, request, stages,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
 const props = defineProps<{
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
+  previousVersion?: Task, revisionTask?: Task
 }>()
 const emit = defineEmits<{ changed: [task: Task], created: [task: Task], open: [id: string], edit: [], close: [], conflict: [] }>()
-type Operation = Action | 'RETRY_DRAFT'
+type Operation = Action | 'RETRY_DRAFT' | 'REVISION'
 const nextStep: Partial<Record<Stage, Action>> = {
   DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH',
 }
@@ -26,6 +27,7 @@ const blocked = computed(() => props.task.receipts.filter(r => r.status === 'BLO
 const failed = computed(() => props.task.receipts.filter(r => r.status === 'FAILED').length)
 const canRetry = computed(() => props.task.status === 'COMPLETED' && !props.task.sourceTaskId &&
   !props.retryTask && failed.value > 0)
+const canRevise = computed(() => props.task.status === 'REJECTED' && !props.task.sourceTaskId && !props.revisionTask)
 const events = computed(() => [...props.task.events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
 const tab = ref<'events' | 'receipts'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
 const busy = ref(false)
@@ -55,9 +57,10 @@ async function run(action: Operation) {
   busy.value = true
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
-    if (action === 'RETRY_DRAFT') {
-      if (!canRetry.value) return
-      const draft = await request<Task>(path + '/retry-draft', { version: props.task.version })
+    if (action === 'RETRY_DRAFT' || action === 'REVISION') {
+      const revision = action === 'REVISION'
+      if (!(revision ? canRevise.value : canRetry.value)) return
+      const draft = await request<Task>(path + (revision ? '/revision' : '/retry-draft'), { version: props.task.version })
       emit('created', draft)
       return
     }
@@ -96,6 +99,18 @@ async function run(action: Operation) {
           查看原任务 <ArrowRight :size="14"/>
         </button>
       </div>
+      <template v-else-if="task.revisionOf">
+        <div class="task-source">
+          <span :title="previousVersion?.title">上一版 · {{ task.revisionOf }}</span>
+          <button v-if="previousVersion" class="text-btn" :disabled="busy || loading" @click="emit('open', previousVersion.id)">
+            查看上一版 <ArrowRight :size="14"/>
+          </button>
+        </div>
+        <div class="rejection-note">
+          <strong>上一版驳回原因</strong>
+          <p>{{ rejectionReason(previousVersion) }}</p>
+        </div>
+      </template>
       <div class="preview">
         <div class="line">
           <ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }} · {{ currentTemplate?.name || task.templateId }}
@@ -141,11 +156,21 @@ async function run(action: Operation) {
           </template>
           <p v-else-if="confirm === 'DISPATCH'">确认向 {{ waiting }} 位虚拟收件人模拟投递？已拦截 {{ blocked }} 位，不会发送真实消息。</p>
           <p v-else-if="confirm === 'RETRY_DRAFT'">仅为 {{ failed }} 位失败收件人创建新草稿，需要重新审核，不会直接投递。</p>
+          <template v-else-if="confirm === 'REVISION'">
+            <p>创建修订草稿会保留原任务和驳回记录。新草稿可编辑，需重新审核。</p>
+            <div class="rejection-note">
+              <strong>本版驳回原因</strong>
+              <p>{{ rejectionReason(task) }}</p>
+            </div>
+          </template>
           <p v-else>确认取消该任务？已取消的任务无法再次提交。</p>
         </div>
         <button class="btn" :disabled="busy" @click="confirm = null; error = ''">返回</button>
         <button v-if="confirm === 'RETRY_DRAFT'" class="btn primary" :disabled="busy || loading || !canRetry" @click="run('RETRY_DRAFT')">
           <RefreshCw v-if="busy" class="spin"/>创建重试草稿
+        </button>
+        <button v-else-if="confirm === 'REVISION'" class="btn primary" :disabled="busy || loading || !canRevise" @click="run('REVISION')">
+          <RefreshCw v-if="busy" class="spin"/>创建修订草稿
         </button>
         <button v-else class="btn" :class="confirm === 'DISPATCH' ? 'primary' : 'danger'" :disabled="busy || loading" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
@@ -168,6 +193,12 @@ async function run(action: Operation) {
         </button>
         <button v-else-if="canRetry && !stale" class="btn primary" :disabled="loading" @click="promptFor('RETRY_DRAFT')">
           <RotateCcw/>重试失败项
+        </button>
+        <button v-else-if="revisionTask && task.status === 'REJECTED' && !task.sourceTaskId" class="btn primary" :disabled="loading" @click="emit('open', revisionTask.id)">
+          查看修订任务 <ArrowRight/>
+        </button>
+        <button v-else-if="canRevise && !stale" class="btn primary" :disabled="loading" @click="promptFor('REVISION')">
+          <Pencil/>修订草稿
         </button>
       </template>
     </template>

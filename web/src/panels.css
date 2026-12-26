@@ -78,6 +78,17 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 }
 .task-source span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .task-source button { min-height: 34px }
+.rejection-note {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: #fff7ec;
+  color: #885219;
+  font-size: 13px;
+}
+.rejection-note p { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere }
+.confirm .rejection-note p { max-height: min(130px, 20dvh); overflow-y: auto }
+form > .rejection-note { margin: 0 0 18px }
 .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-top: 15px }
 .tabs button { padding: 14px 0; color: var(--sub); border-bottom: 2px solid transparent }
 .tabs .selected { color: var(--accent); border-color: currentColor; font-weight: 600 }

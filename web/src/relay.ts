@@ -25,6 +25,7 @@ export interface Template {
 export interface Task {
   id: string
   sourceTaskId?: string | null
+  revisionOf?: string | null
   title: string
   templateId: string
   channel: Channel
@@ -38,6 +39,9 @@ export interface Task {
 }
 export function canEditDraft(task: Task) {
   return task.status === 'DRAFT' && !task.sourceTaskId
+}
+export function rejectionReason(task?: Task) {
+  return task?.events.find(event => event.action === 'REJECT')?.note?.trim() || '暂无驳回意见'
 }
 export const actionLabels = {
   SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',

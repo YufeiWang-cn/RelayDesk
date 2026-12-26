@@ -3,11 +3,11 @@ import { computed, ref } from 'vue'
 import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
-import { ApiError, canEditDraft, channels, request, type Channel, type Task, type Template } from './relay'
+import { ApiError, canEditDraft, channels, rejectionReason, request, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
-  draft?: Task, loading: boolean, loadError: string
+  draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
 const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
@@ -86,6 +86,10 @@ async function submit() {
 <template>
   <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || (stale && loading)" @close="emit('close')">
     <form id="new-task" @submit.prevent="submit">
+      <div v-if="original?.revisionOf" class="rejection-note">
+        <strong>上一版驳回原因</strong>
+        <p>{{ rejectionReason(previousVersion) }}</p>
+      </div>
       <fieldset :disabled="busy">
         <label for="title">任务名称 <small>{{ titleCount }} / 60</small></label>
         <input id="title" v-model="title" placeholder="输入便于识别的名称" required autofocus/>

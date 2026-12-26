@@ -18,7 +18,8 @@ public record Task(
         Instant updatedAt,
         List<Receipt> receipts,
         List<Event> events,
-        String sourceTaskId
+        String sourceTaskId,
+        String revisionOf
 ) {
     private static final int MAX_RECIPIENTS = 100;
 
@@ -27,6 +28,9 @@ public record Task(
                 || channel == null || content == null || content.isBlank() || status == null
                 || version < 1 || createdAt == null || updatedAt == null) {
             throw new IllegalArgumentException("任务信息不完整");
+        }
+        if (sourceTaskId != null && revisionOf != null) {
+            throw new IllegalArgumentException("任务不能同时是重试和修订");
         }
         title = normalizeTitle(title);
         receipts = snapshot(receipts);
@@ -46,7 +50,7 @@ public record Task(
             throw new IllegalArgumentException("请选择模板");
         }
         return new Task(id, title, template.id(), template.channel(), template.content(),
-                Status.DRAFT, 1, now, now, prepare(recipients), List.of(new Event(Action.CREATE, now, "")), null);
+                Status.DRAFT, 1, now, now, prepare(recipients), List.of(new Event(Action.CREATE, now, "")), null, null);
     }
 
     private static List<Receipt> prepare(List<String> recipients) {
@@ -84,7 +88,18 @@ public record Task(
         Event edit = new Event(Action.EDIT, now, "已修改" + String.join("、", changes));
         return new Task(id, normalized, template.id(), templateChanged ? template.channel() : channel,
                 templateChanged ? template.content() : content, status, version + 1,
-                createdAt, now, nextReceipts, append(edit), null);
+                createdAt, now, nextReceipts, append(edit), null, revisionOf);
+    }
+
+    /** A rejection remains final. Its successor has a separate identity and review history. */
+    public Task revise(String newId, long expectedVersion, Instant now) {
+        requireVersion(expectedVersion);
+        if (status != Status.REJECTED || sourceTaskId != null) {
+            throw new IllegalStateException("仅被驳回的普通任务可以创建修订草稿");
+        }
+        List<Receipt> prepared = prepare(receipts.stream().map(Receipt::recipient).toList());
+        return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
+                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿")), null, id);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
@@ -105,7 +120,7 @@ public record Task(
         int length = Math.min(remaining, title.codePointCount(0, title.length()));
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项")), id);
+                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项")), id, null);
     }
 
     private void requireVersion(long expectedVersion) {
@@ -127,7 +142,7 @@ public record Task(
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
-                createdAt, now, nextReceipts, append(event), sourceTaskId);
+                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf);
     }
 
     private List<Event> append(Event event) {

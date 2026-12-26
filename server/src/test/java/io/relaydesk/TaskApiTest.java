@@ -44,6 +44,7 @@ class TaskApiTest {
     private static final String TASKS = "/api/tasks";
     private static final String EDIT = TASKS + "/{id}/edit";
     private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
+    private static final String REVISION = TASKS + "/{id}/revision";
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -207,6 +208,7 @@ class TaskApiTest {
         Task source = read(create("old-snapshot", "提醒", "arrival", ONE), 201, Task.class);
         ObjectNode old = json.valueToTree(source);
         old.remove("sourceTaskId");
+        old.remove("revisionOf");
         assertThat(json.treeToValue(old, Task.class)).isEqualTo(source);
     }
 
@@ -248,6 +250,66 @@ class TaskApiTest {
         error(retry(delivered), 409);
         assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
                 .noneMatch(t -> failed.id().equals(t.sourceTaskId()) || delivered.id().equals(t.sourceTaskId()));
+    }
+
+    @Test
+    void concurrentRevisionCreatesOneEditableDraftAndLinksEachRejectionToItsNextVersion() throws Exception {
+        Task original = read(create("revision-chain", "提醒", "arrival", List.of("demo-007", "demo-013")), 201, Task.class);
+        Task pending = read(act(original, "SUBMIT", ""), 200, Task.class);
+        Task review = read(act(pending, "APPROVE", ""), 200, Task.class);
+        Task rejected = read(act(review, "REJECT", "请更换模板"), 200, Task.class);
+        var responses = race(() -> revise(rejected), () -> revise(rejected));
+        Task draft = read(responses.get(1), 201, Task.class);
+        assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(draft);
+        assertThat(draft.id()).isNotEqualTo(rejected.id());
+        assertThat(draft.revisionOf()).isEqualTo(rejected.id());
+        assertThat(draft.sourceTaskId()).isNull();
+        assertThat(draft.status()).isEqualTo(DRAFT);
+        assertThat(draft.version()).isOne();
+        assertThat(draft.events()).extracting(Event::action).containsExactly(Action.CREATE);
+        assertThat(draft.title()).isEqualTo(rejected.title());
+        assertThat(draft.templateId()).isEqualTo(rejected.templateId());
+        assertThat(draft.channel()).isEqualTo(rejected.channel());
+        assertThat(draft.content()).isEqualTo(rejected.content());
+        assertThat(draft.receipts()).isEqualTo(rejected.receipts());
+        error(act(draft, "DISPATCH", ""), 409);
+
+        Task edited = read(edit(draft, "周报", "weekly", ONE), 200, Task.class);
+        Task resubmitted = read(act(edited, "SUBMIT", ""), 200, Task.class);
+        assertThat(resubmitted.status()).isEqualTo(PENDING);
+        Task rejectedAgain = read(act(resubmitted, "REJECT", "请核对名单"), 200, Task.class);
+        Task next = read(revise(rejectedAgain), 201, Task.class);
+        assertThat(next.revisionOf()).isEqualTo(rejectedAgain.id());
+        assertThat(next.templateId()).isEqualTo("weekly");
+        assertThat(next.receipts()).isEqualTo(edited.receipts());
+        assertThat(read(revise(rejected), 200, Task.class)).isEqualTo(rejectedAgain);
+        assertThat(detail(rejected.id())).isEqualTo(rejected);
+        assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
+                .filteredOn(t -> rejected.id().equals(t.revisionOf())).containsExactly(rejectedAgain);
+    }
+
+    @Test
+    void revisionRejectsInvalidRequestsStaleVersionsAndRejectedRetries() throws Exception {
+        Task draft = read(create("revision-invalid", "提醒", "arrival", ONE), 201, Task.class);
+        error(revise(draft), 409);
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        Task rejected = read(act(pending, "REJECT", "请更正"), 200, Task.class);
+        error(revise(pending), 409);
+        error(send(post(REVISION, rejected.id()), Map.of()), 400);
+        error(send(post(REVISION, rejected.id()), Map.of("version", rejected.version(), "title", "覆盖")), 400);
+
+        Task source = complete(read(create("revision-retry", "通知", "arrival", List.of("demo-010")), 201, Task.class));
+        Task retryDraft = read(retry(source), 201, Task.class);
+        Task submitted = read(act(retryDraft, "SUBMIT", ""), 200, Task.class);
+        Task rejectedRetry = read(act(submitted, "REJECT", "停止重试"), 200, Task.class);
+        error(revise(rejectedRetry), 409);
+        assertThat(detail(rejectedRetry.id())).isEqualTo(rejectedRetry);
+        assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
+                .noneMatch(t -> rejected.id().equals(t.revisionOf()) || rejectedRetry.id().equals(t.revisionOf()));
+    }
+
+    private ResultActions revise(Task source) throws Exception {
+        return send(post(REVISION, source.id()), Map.of("version", source.version()));
     }
 
     private ResultActions edit(Task task, String title, String template, List<String> recipients) throws Exception {

@@ -148,12 +148,33 @@ class TaskTest {
         var receipts = new ArrayList<>(original.receipts());
         var events = new ArrayList<>(original.events());
         Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
-                original.content(), original.status(), original.version(), START, START, receipts, events, null);
+                original.content(), original.status(), original.version(), START, START, receipts, events, null, null);
         receipts.clear();
         events.clear();
         assertEquals(original, restored);
         assertThrows(UnsupportedOperationException.class, () -> restored.events().clear());
         assertThrows(UnsupportedOperationException.class, () -> restored.receipts().clear());
+    }
+
+    @Test
+    void revisionAfterSecondReviewRetainsAttributionButCannotInheritApproval() {
+        Task rejected = advance(advance(advance(draft(), SUBMIT), APPROVE), REJECT);
+        Task revision = rejected.revise("rev1", rejected.version(), START.plusSeconds(5));
+        assertEquals(rejected.id(), revision.revisionOf());
+        assertEquals(rejected.receipts(), revision.receipts());
+        assertEquals(REJECTED, rejected.status());
+        assertEquals(List.of(CREATE), revision.events().stream().map(Event::action).toList());
+        assertThrows(IllegalStateException.class, () -> advance(revision, APPROVE));
+        assertThrows(IllegalStateException.class, () -> advance(revision, DISPATCH));
+        Task edited = revision.edit(1, "补充截止时间", TEMPLATE, TARGETS, START.plusSeconds(6));
+        Task pending = advance(edited, SUBMIT);
+        assertEquals(PENDING, pending.status());
+        assertEquals(rejected.id(), pending.revisionOf());
+        assertNotEquals(pending.title(), rejected.title());
+        Task done = advance(advance(advance(pending, APPROVE), CONFIRM), DISPATCH);
+        Task retry = done.retryDraft("retry1", done.version(), done.updatedAt().plusSeconds(1));
+        assertEquals(done.id(), retry.sourceTaskId());
+        assertNull(retry.revisionOf());
     }
 
     @Test

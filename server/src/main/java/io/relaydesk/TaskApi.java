@@ -6,6 +6,7 @@ import io.relaydesk.domain.Template;
 import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -17,7 +18,7 @@ class TaskApi {
     record CreateTask(String title, String templateId, List<String> recipients) {}
     record EditTask(String title, String templateId, List<String> recipients, Long version) {}
     record ChangeTask(Action action, Long version, String note) {}
-    record RetryTask(Long version) {}
+    record SourceVersion(Long version) {}
 
     private static final Pattern KEY = Pattern.compile("[a-zA-Z0-9._-]{1,80}");
     private final TaskStore store;
@@ -72,16 +73,24 @@ class TaskApi {
     }
 
     @PostMapping("/tasks/{id}/retry-draft")
-    ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody RetryTask request) {
+    ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody SourceVersion request) {
+        return derive(id, request, "retry:", source ->
+                source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant()));
+    }
+
+    @PostMapping("/tasks/{id}/revision")
+    ResponseEntity<Task> revise(@PathVariable String id, @RequestBody SourceVersion request) {
+        return derive(id, request, "revision:", source ->
+                source.revise(UUID.randomUUID().toString(), request.version(), clock.instant()));
+    }
+
+    private ResponseEntity<Task> derive(String id, SourceVersion request, String prefix, Function<Task, Task> create) {
         requireVersion(request.version());
         Task source = store.get(id);
-        // HTTP request keys cannot contain a colon. A source has only one retry, even across tabs.
-        String key = "retry:" + source.id();
+        // HTTP request keys cannot contain a colon. Preserve the existing retry namespace.
+        String key = prefix + source.id();
         String body = store.write(request);
-        return saved(store.replay(key, body).orElseGet(() -> {
-            Task draft = source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant());
-            return store.insert(key, body, draft);
-        }));
+        return saved(store.replay(key, body).orElseGet(() -> store.insert(key, body, create.apply(source))));
     }
 
     private static ResponseEntity<Task> saved(TaskStore.Saved result) {

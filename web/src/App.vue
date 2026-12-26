@@ -22,6 +22,8 @@ const templateId = ref('')
 const detail = computed(() => tasks.value.find(t => t.id === taskId.value))
 const sourceTask = computed(() => tasks.value.find(t => t.id === detail.value?.sourceTaskId))
 const retryTask = computed(() => tasks.value.find(t => t.sourceTaskId === taskId.value))
+const previousVersion = computed(() => tasks.value.find(t => t.id === detail.value?.revisionOf))
+const revisionTask = computed(() => tasks.value.find(t => t.revisionOf === taskId.value))
 const channel = ref<Channel | 'ALL'>('ALL')
 const stage = ref<Filter>('ALL')
 const query = ref('')
@@ -243,14 +245,18 @@ onMounted(load)
     </main>
     <TaskForm v-if="modal === 'new' || modal === 'edit'" :templates="templates" :initial-id="templateId"
       :initial-channel="channel" :draft="modal === 'edit' ? detail : undefined" :loading="loading" :load-error="error"
+      :previous-version="modal === 'edit' ? previousVersion : undefined"
       @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
     <TaskDetails v-if="modal === 'details' && detail" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
+      :previous-version="previousVersion" :revision-task="revisionTask"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
         <h3>从草稿到回执</h3>
         <p>新建草稿后，依次提交初审、通过初审、通过复核，最后点击「模拟发送」。初审和复核时都可以填写意见并驳回。</p>
+        <h3>驳回后修订</h3>
+        <p>被驳回的任务保留原记录，每一版都可创建一份修订草稿，修改后重新审核。失败重试任务不支持修订。</p>
         <h3>虚拟收件人</h3>
         <p>每次可输入 1 至 100 项，编号范围为 demo-001 至 demo-999。重复编号会自动合并。</p>
         <h3>模拟结果</h3>
