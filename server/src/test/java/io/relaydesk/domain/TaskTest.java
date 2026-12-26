@@ -188,7 +188,8 @@ class TaskTest {
         var events = new ArrayList<>(original.events());
         Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
                 original.content(), original.status(), original.version(), START, START, receipts, events,
-                null, null, null, original.templateVersion(), original.variables());
+                null, null, null, original.templateVersion(), original.variables(),
+                original.generation(), original.previousAttemptId());
         receipts.clear();
         events.clear();
         assertEquals(original, restored);

@@ -56,6 +56,7 @@ class TaskApiTest {
     private static final String EDIT = TASKS + "/{id}/edit";
     private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
     private static final String REVISION = TASKS + "/{id}/revision";
+    private static final String REAPPLY = TASKS + "/{id}/reapply";
     private static final String SCHEDULE = TASKS + "/{id}/schedule";
     private static final String RECEIPTS_CSV = TASKS + "/{id}/receipts.csv";
     private static final String CSV_HEADER = "\uFEFF任务编号,任务版本,投递通道,虚拟收件人,回执状态,投递完成时间(UTC)\r\n";
@@ -345,9 +346,13 @@ class TaskApiTest {
         old.remove("revisionOf");
         old.remove("templateVersion");
         old.remove("variables");
+        old.remove("generation");
+        old.remove("previousAttemptId");
         Task restored = json.treeToValue(old, Task.class);
         assertThat(restored.templateVersion()).isOne();
         assertThat(restored.variables()).isEmpty();
+        assertThat(restored.generation()).isZero();
+        assertThat(restored.previousAttemptId()).isNull();
         assertThat(restored).isEqualTo(source);
     }
 
@@ -454,6 +459,138 @@ class TaskApiTest {
         assertThat(detail(rejectedRetry.id())).isEqualTo(rejectedRetry);
         assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
                 .noneMatch(t -> rejected.id().equals(t.revisionOf()) || rejectedRetry.id().equals(t.revisionOf()));
+    }
+
+    @Test
+    void concurrentReapplicationsCreateOneImmediateSuccessorAndOnlyOneRetryCanDispatch() throws Exception {
+        Task source = complete(read(send(post(TASKS).header("Idempotency-Key", "reapply-retry"), Map.of(
+                "title", "活动", "templateId", "event", "variables", Map.of("eventDate", "2099-12-31"),
+                "recipients", List.of("demo-007", "demo-010", "demo-013", "demo-020"))), 201, Task.class));
+        Task first = read(retry(source), 201, Task.class);
+        assertFirstGeneration(first);
+        error(reapply(first), 409);
+        Task cancelled = read(act(ADMIN, first, "CANCEL", ""), 200, Task.class);
+        var responses = race(() -> reapply(cancelled), () -> reapply(cancelled));
+        Task second = read(responses.get(1), 201, Task.class);
+        assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(second);
+        assertThat(second.generation()).isEqualTo(2);
+        assertThat(second.previousAttemptId()).isEqualTo(cancelled.id());
+        assertThat(second.sourceTaskId()).isEqualTo(source.id());
+        assertThat(second.status()).isEqualTo(DRAFT);
+        assertThat(second.version()).isOne();
+        assertThat(second.events()).extracting(Event::action).containsExactly(Action.CREATE);
+        assertThat(second.events()).extracting(Event::actor).containsExactly(AUTHOR);
+        error(edit(second, "换人", "weekly", ONE), 409);
+        error(act(second, "DISPATCH", ""), 409);
+
+        Task pending = read(act(second, "SUBMIT", ""), 200, Task.class);
+        Task rejected = read(act(pending, "REJECT", "请再次核对"), 200, Task.class);
+        Task third = read(reapply(rejected), 201, Task.class);
+        assertThat(third.generation()).isEqualTo(3);
+        assertThat(third.previousAttemptId()).isEqualTo(rejected.id());
+        assertThat(third.sourceTaskId()).isEqualTo(source.id());
+        assertThat(third.revisionOf()).isNull();
+        assertThat(third.content()).isEqualTo(source.content());
+        assertThat(third.templateVersion()).isEqualTo(source.templateVersion());
+        assertThat(third.variables()).isEqualTo(source.variables());
+        assertThat(third.receipts()).containsExactly(new Receipt("demo-010", WAITING), new Receipt("demo-020", WAITING));
+        Task done = complete(third);
+        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED), new Receipt("demo-020", FAILED));
+        error(reapply(done), 409);
+        error(retry(done), 409);
+        assertThat(read(retry(source), 200, Task.class)).isEqualTo(cancelled);
+        assertThat(read(reapply(cancelled), 200, Task.class)).isEqualTo(rejected);
+        assertThat(read(reapply(rejected), 200, Task.class)).isEqualTo(done);
+        assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
+                .filteredOn(t -> source.id().equals(t.sourceTaskId())).containsExactly(done, rejected, cancelled);
+        assertThat(detail(source.id())).isEqualTo(source);
+    }
+
+    @Test
+    void cancelledRevisionKeepsEditsAndTheOriginalRejectionButARejectedRevisionStartsANewBranch() throws Exception {
+        Task original = read(create("reapply-revision", "通知", "arrival", ONE), 201, Task.class);
+        Task pending = read(act(original, "SUBMIT", ""), 200, Task.class);
+        Task rejected = read(act(pending, "REJECT", "请更换模板和名单"), 200, Task.class);
+        Task first = read(revise(rejected), 201, Task.class);
+        assertFirstGeneration(first);
+        Task edited = read(edit(first, "新版周报", "weekly", List.of("demo-013", "demo-027")), 200, Task.class);
+        Task cancelled = read(act(edited, "CANCEL", ""), 200, Task.class);
+        Task draft = read(reapply(cancelled), 201, Task.class);
+        assertThat(draft.generation()).isEqualTo(2);
+        assertThat(draft.previousAttemptId()).isEqualTo(cancelled.id());
+        assertThat(draft.revisionOf()).isEqualTo(rejected.id());
+        assertThat(draft.sourceTaskId()).isNull();
+        assertThat(draft.title()).isEqualTo(edited.title());
+        assertThat(draft.templateId()).isEqualTo(edited.templateId());
+        assertThat(draft.content()).isEqualTo(edited.content());
+        assertThat(draft.receipts()).isEqualTo(edited.receipts());
+        assertThat(draft.events()).extracting(Event::action).containsExactly(Action.CREATE);
+        assertThat(detail(draft.revisionOf())).isEqualTo(rejected);
+        assertThat(read(revise(rejected), 200, Task.class)).isEqualTo(cancelled);
+        Task updated = read(edit(draft, "新一期周报", "weekly", ONE), 200, Task.class);
+        Task submitted = read(act(updated, "SUBMIT", ""), 200, Task.class);
+        assertThat(submitted.status()).isEqualTo(PENDING);
+        Task declined = read(act(submitted, "REJECT", "请核对本期名单"), 200, Task.class);
+        error(reapply(declined), 409);
+        Task revision = read(revise(declined), 201, Task.class);
+        assertThat(revision.revisionOf()).isEqualTo(declined.id());
+        assertThat(read(reapply(cancelled), 200, Task.class)).isEqualTo(declined);
+    }
+
+    @Test
+    void reapplicationChecksOwnerShapeVersionAndGenerationBeforeCreationOrReplay() throws Exception {
+        Task draft = read(create("reapply-invalid", "提醒", "arrival", List.of("demo-010")), 201, Task.class);
+        Task ordinary = read(act(draft, "CANCEL", ""), 200, Task.class);
+        error(send(post(REAPPLY, ordinary.id()), Map.of("version", ordinary.version(), "generation", 1)), 409);
+        Task source = complete(read(create("reapply-guard", "通知", "arrival", List.of("demo-010")), 201, Task.class));
+        Task first = read(retry(source), 201, Task.class);
+        Task cancelled = read(act(first, "CANCEL", ""), 200, Task.class);
+        long version = cancelled.version();
+        var valid = Map.of("version", version, "generation", 1);
+        for (var body : List.of(Map.of("version", version), Map.of("generation", 1),
+                Map.of("version", 0, "generation", 1), Map.of("version", version, "generation", 0),
+                Map.of("version", version, "generation", "1"), Map.of("version", version, "generation", 1.5),
+                Map.of("version", version, "generation", 1, "recipients", ONE))) {
+            error(send(post(REAPPLY, cancelled.id()), body), 400);
+        }
+        for (Actor actor : List.of(ADMIN, REVIEWER, VERIFIER)) {
+            error(sendAs(actor, post(REAPPLY, cancelled.id()), valid), 403);
+        }
+        error(reapply(first), 409);
+        error(send(post(REAPPLY, cancelled.id()), Map.of("version", version, "generation", 2)), 409);
+        Task next = read(reapply(cancelled), 201, Task.class);
+        error(sendAs(ADMIN, post(REAPPLY, cancelled.id()), valid), 403);
+        error(reapply(first), 409);
+        error(send(post(REAPPLY, cancelled.id()), Map.of("version", version, "generation", 2)), 409);
+        assertThat(read(reapply(cancelled), 200, Task.class)).isEqualTo(next);
+    }
+
+    @Test
+    void expiredRetryCannotBeReappliedEvenWhenCancelledBeforeExpiry(@Autowired TaskStore store) throws Exception {
+        Instant past = Instant.parse("2020-01-01T10:00:00Z");
+        var template = new Template("event", "活动", Channel.SMS, "报名成功。", 2, Template.EVENT_DATE);
+        Task draft = Task.create("expired-event", "旧活动", template, List.of("demo-010"), past, AUTHOR,
+                Map.of("eventDate", "2020-01-01"));
+        Task pending = draft.apply(Action.SUBMIT, 1, "", past, AUTHOR);
+        Task review = pending.apply(Action.APPROVE, 2, "", past, REVIEWER);
+        Task approved = review.apply(Action.CONFIRM, 3, "", past, VERIFIER);
+        Task done = approved.apply(Action.DISPATCH, 4, "", past, AUTHOR);
+        Task retry = done.retryDraft("expired-attempt", done.version(), past, AUTHOR);
+        Task cancelled = retry.apply(Action.CANCEL, 1, "", past, AUTHOR);
+        store.insert("expired-event", "{}", done);
+        store.insert("retry:" + done.id(), json.writeValueAsString(Map.of("version", done.version())), cancelled);
+        error(reapply(cancelled), 409);
+        assertThat(read(mvc.perform(get(TASKS)), 200, Task[].class))
+                .filteredOn(t -> done.id().equals(t.sourceTaskId())).containsExactly(cancelled);
+    }
+
+    private void assertFirstGeneration(Task task) throws Exception {
+        assertThat(task.generation()).isOne();
+        assertThat(task.previousAttemptId()).isNull();
+        ObjectNode old = json.valueToTree(task);
+        old.remove("generation");
+        old.remove("previousAttemptId");
+        assertThat(json.treeToValue(old, Task.class)).isEqualTo(task);
     }
 
     @Test
@@ -574,6 +711,10 @@ class TaskApiTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn().getResponse();
         return new String(response.getContentAsByteArray(), UTF_8);
+    }
+
+    private ResultActions reapply(Task attempt) throws Exception {
+        return send(post(REAPPLY, attempt.id()), Map.of("version", attempt.version(), "generation", attempt.generation()));
     }
 
     private ResultActions revise(Task source) throws Exception {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowRight, CircleAlert, CircleCheck, Clock, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { ArrowRight, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Clock, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
+import { canRequestAgain, generation, isSuccessor } from './attempts'
 import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
 import RevisionComparison from './RevisionComparison.vue'
@@ -14,24 +15,39 @@ import {
 
 const props = defineProps<{
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
-  previousVersion?: Task, revisionTask?: Task, unverified: boolean
+  previousVersion?: Task, revisionTask?: Task, attempts: Task[], unverified: boolean
 }>()
 const emit = defineEmits<{
   changed: [task: Task], created: [task: Task], open: [id: string], uncertain: [id: string],
   edit: [], close: [], conflict: [],
 }>()
-type Operation = Action | 'RETRY_DRAFT' | 'REVISION'
+type Operation = Action | 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
 const actor = defineModel<Actor>('actor', { required: true })
 const access = computed(() => taskAccess(props.task, actor.value))
 const missingDeadline = computed(() => needsDeadline(props.task))
+const today = ref('')
+let midnightTimer: number
+function updateUtcDay() {
+  const now = new Date()
+  today.value = now.toISOString().slice(0, 10)
+  const midnight = new Date(now).setUTCHours(24, 0, 0, 0)
+  midnightTimer = window.setTimeout(updateUtcDay, midnight - now.getTime())
+}
+updateUtcDay()
+onBeforeUnmount(() => window.clearTimeout(midnightTimer))
 const pastDate = computed(() => {
   const { deadline, eventDate } = props.task.variables ?? {}
   const date = deadline || eventDate
-  return !!date && date < new Date().toISOString().slice(0, 10)
+  return !!date && date < today.value
 })
 const blockedSubmission = computed(() => props.task.status === 'DRAFT' && (missingDeadline.value || pastDate.value))
+const previousAttempt = computed(() => props.attempts.find(t => isSuccessor(t, props.task)))
+const nextAttempt = computed(() => props.attempts.find(t => isSuccessor(props.task, t)))
+const reapplyCandidate = computed(() => canRequestAgain(props.task, props.attempts.at(-1)))
+const canReapply = computed(() => reapplyCandidate.value && !(props.task.sourceTaskId && pastDate.value))
 function allowed(action: Operation) {
   if (action === 'SUBMIT' && blockedSubmission.value) return false
+  if (action === 'REAPPLY' && !canReapply.value) return false
   return action === 'CANCEL' ? access.value.canCancel : access.value.canAct
 }
 const nextStep: Partial<Record<Stage, Action>> = {
@@ -77,6 +93,7 @@ const noteCount = computed(() => Array.from(note.value.trim()).length)
 const error = ref('')
 const success = ref('')
 const stale = ref(false)
+let checkingReapplication = false
 watch(actor, () => {
   note.value = ''
   success.value = ''
@@ -85,6 +102,15 @@ watch(actor, () => {
 watch(() => props.task, (task, previous) => {
   confirm.value = null
   note.value = ''
+  if (checkingReapplication) {
+    checkingReapplication = false
+    if (nextAttempt.value) {
+      error.value = ''
+      success.value = '已核对到下一次申请，点击「下一次申请」查看。'
+    } else {
+      error.value = '暂未查到下一次申请，请核对任务状态后重试。'
+    }
+  }
   if (previous.status === 'SCHEDULED' && task.status === 'COMPLETED') {
     success.value = '定时模拟发送已完成，可查看投递回执。'
     tab.value = 'receipts'
@@ -152,6 +178,15 @@ async function run(action: Operation) {
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
     const version = props.task.version
+    if (action === 'REAPPLY') {
+      const successor = await request<Task>(path + '/reapply', {
+        actor: actor.value, body: { version, generation: generation(props.task) },
+      })
+      if (!successor?.id || !isSuccessor(props.task, successor) || !Array.isArray(successor.events) ||
+        !Array.isArray(successor.receipts)) throw new ApiError('重新申请结果待核对。', 0)
+      emit('created', successor)
+      return
+    }
     if (action === 'RETRY_DRAFT' || action === 'REVISION') {
       const revision = action === 'REVISION'
       if (!(revision ? canRevise.value : canRetry.value)) return
@@ -173,7 +208,8 @@ async function run(action: Operation) {
     error.value = (e as Error).message
     if (e instanceof ApiError && (e.status === 0 || e.status === 408 || e.status >= 500 || (e.status >= 200 && e.status < 300))) {
       confirm.value = null
-      if (action === 'RETRY_DRAFT' || action === 'REVISION') {
+      if (action === 'RETRY_DRAFT' || action === 'REVISION' || action === 'REAPPLY') {
+        checkingReapplication = action === 'REAPPLY'
         stale.value = true
         error.value += ' 请核对关联任务。'
         emit('conflict')
@@ -208,7 +244,32 @@ async function run(action: Operation) {
         <p class="task-id">{{ task.id }}</p>
         <span>仅供演示，无需登录</span>
       </div>
-      <p v-if="!unverified && !stale && access.hint && (primary || canRetry || canRevise)" class="actor-hint">{{ access.hint }}</p>
+      <p v-if="!unverified && !stale && access.hint && (primary || canRetry || canRevise || canReapply)" class="actor-hint">{{ access.hint }}</p>
+      <section v-if="attempts.length" class="attempts" aria-label="申请历史">
+        <div class="attempt-nav">
+          <strong class="attempt-generation">{{ task.sourceTaskId ? '重试' : '修订' }} · 第 {{ generation(task) }} 次申请</strong>
+          <div class="attempt-links">
+            <button v-if="previousAttempt" class="text-btn" :disabled="busy || loading || !!confirm" @click="emit('open', previousAttempt.id)">
+              <ChevronLeft :size="14"/>上一次申请
+            </button>
+            <button v-if="nextAttempt" class="text-btn" :disabled="busy || loading || !!confirm" @click="emit('open', nextAttempt.id)">
+              下一次申请<ChevronRight :size="14"/>
+            </button>
+          </div>
+        </div>
+        <details v-if="attempts.length > 1">
+          <summary>申请历史（{{ attempts.length }} 次）</summary>
+          <ol>
+            <li v-for="item in attempts" :key="item.id">
+              <button :disabled="busy || loading || !!confirm || item.id === task.id"
+                :aria-current="item.id === task.id ? 'step' : undefined" @click="emit('open', item.id)">
+                <span>第 {{ generation(item) }} 次 · {{ stages[item.status] }}</span>
+                <time :datetime="item.createdAt">{{ localTime(item.createdAt) }}</time>
+              </button>
+            </li>
+          </ol>
+        </details>
+      </section>
       <div v-if="!unverified && task.status === 'SCHEDULED' && task.scheduledAt" class="schedule-info">
         <Clock :size="17"/>
         <div>计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time></div>
@@ -243,6 +304,7 @@ async function run(action: Operation) {
         {{ task.sourceTaskId ? '模板日期已过，重试草稿不能改写原文或提交初审。' : '模板日期已过，请先编辑草稿更新日期。' }}
       </p>
       <p v-else-if="pastDate && hasRetryCandidates" class="actor-hint">模板日期已过，无法按原文重试失败项。</p>
+      <p v-else-if="reapplyCandidate && task.sourceTaskId && pastDate" class="actor-hint">模板日期已过，无法重新申请重试。</p>
       <div class="tabs">
         <button :class="{ selected: tab === 'events' }" @click="tab = 'events'">操作记录</button>
         <button :class="{ selected: tab === 'receipts' }" @click="tab = 'receipts'">收件人与回执（{{ task.receipts.length }}）</button>
@@ -305,6 +367,11 @@ async function run(action: Operation) {
           </template>
           <p v-else-if="confirm === 'UNSCHEDULE'">确认撤销定时？任务将回到「待发送」，可重新排期或手动模拟发送。</p>
           <p v-else-if="confirm === 'RETRY_DRAFT'">仅为 {{ failed }} 位失败收件人创建新草稿，需要重新审核，不会直接投递。</p>
+          <template v-else-if="confirm === 'REAPPLY'">
+            <p>确认发起第 {{ generation(task) + 1 }} 次{{ task.sourceTaskId ? '重试' : '修订' }}申请？新草稿需重新提交初审，不会直接投递。</p>
+            <p class="hint" v-if="task.sourceTaskId">沿用原任务正文和 {{ task.receipts.length }} 位失败收件人，不可编辑。</p>
+            <p class="hint" v-else>保留取消前的修改和原驳回意见，仍可编辑。</p>
+          </template>
           <template v-else-if="confirm === 'REVISION'">
             <p>创建修订草稿会保留原任务和驳回记录。新草稿可编辑，需重新审核。</p>
             <div class="rejection-note">
@@ -321,7 +388,10 @@ async function run(action: Operation) {
         <button v-else-if="confirm === 'REVISION'" class="btn primary" :disabled="busy || loading || !canRevise" @click="run('REVISION')">
           <RefreshCw v-if="busy" class="spin"/>创建修订草稿
         </button>
-        <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'" :disabled="busy || loading" @click="run(confirm)">
+        <button v-else-if="confirm === 'REAPPLY'" class="btn primary" :disabled="busy || loading || !canReapply" @click="run('REAPPLY')">
+          <RefreshCw v-if="busy" class="spin"/>确认重新申请
+        </button>
+        <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'" :disabled="busy || loading || !allowed(confirm)" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
         </button>
       </div>
@@ -354,6 +424,9 @@ async function run(action: Operation) {
           </button>
           <button v-else-if="canRevise && access.canAct && !stale" class="btn primary" :disabled="loading" @click="promptFor('REVISION')">
             <Pencil/>修订草稿
+          </button>
+          <button v-else-if="canReapply && access.canAct && !stale" class="btn primary" :disabled="loading" @click="promptFor('REAPPLY')">
+            <RotateCcw/>重新申请
           </button>
         </template>
       </fieldset>

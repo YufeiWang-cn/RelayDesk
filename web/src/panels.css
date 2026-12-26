@@ -113,6 +113,22 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 }
 .task-source span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .task-source button { min-height: 34px }
+.attempts { margin-top: 12px; color: #53617b; font-size: 13px }
+.attempt-nav, .attempt-links, .attempts li button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.attempt-generation { font-weight: 580 }
+.attempt-links .text-btn { min-height: 34px }
+.attempts summary { cursor: pointer; color: var(--sub); line-height: 2.4; font-size: 12px }
+.attempts ol { list-style: none; padding: 0; max-height: 172px; overflow-y: auto }
+.attempts li button { width: 100%; padding: 10px 9px; color: var(--accent); border-radius: 7px; font-size: 12px; outline-offset: -3px }
+.attempts li button:hover:enabled { background: #f7f8ff }
+.attempts li button[aria-current] { color: #364361; background: #f1f3f9; opacity: 1 }
+.attempts time { color: var(--sub) }
 .rejection-note {
   margin-top: 10px;
   padding: 11px 13px;

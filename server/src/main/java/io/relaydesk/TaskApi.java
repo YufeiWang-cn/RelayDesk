@@ -36,8 +36,12 @@ class TaskApi {
         }
     }
     record SourceVersion(Long version) {}
+    record Reapply(Long version, Integer generation) {}
+    private record AttemptRequest(String previousAttemptId, long version, int generation) {}
     record ScheduleTask(Long version, String scheduledAt) {}
 
+    private static final String RETRY = "retry:";
+    private static final String REVISION = "revision:";
     private static final Pattern KEY = Pattern.compile("[a-zA-Z0-9._-]{1,80}");
     private static final Instant SCHEDULE_LIMIT = Instant.parse("+10000-01-01T00:00:00Z");
     private final TaskStore store;
@@ -103,7 +107,7 @@ class TaskApi {
     ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody SourceVersion request,
                                     @RequestHeader HttpHeaders headers) {
         Actor actor = DemoIdentity.read(headers);
-        return derive(id, request, "retry:", actor, source ->
+        return derive(id, request, RETRY, actor, source ->
                 source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant(), actor));
     }
 
@@ -111,8 +115,33 @@ class TaskApi {
     ResponseEntity<Task> revise(@PathVariable String id, @RequestBody SourceVersion request,
                                 @RequestHeader HttpHeaders headers) {
         Actor actor = DemoIdentity.read(headers);
-        return derive(id, request, "revision:", actor, source ->
+        return derive(id, request, REVISION, actor, source ->
                 source.revise(UUID.randomUUID().toString(), request.version(), clock.instant(), actor));
+    }
+
+    @PostMapping("/tasks/{id}/reapply")
+    ResponseEntity<Task> reapply(@PathVariable String id, @RequestBody Reapply request,
+                                 @RequestHeader HttpHeaders headers) {
+        Actor actor = DemoIdentity.read(headers);
+        requireVersion(request.version());
+        if (request.generation() == null || request.generation() < 1) {
+            throw new IllegalArgumentException("请提供上次申请的正整数代次");
+        }
+        Task previous = store.get(id);
+        previous.requireOwner(actor);
+        if (previous.generation() == 0) throw new IllegalStateException("普通任务不能重新申请");
+
+        // The predecessor and origin are both terminal. A unique key arbitrates concurrent inserts.
+        boolean retry = previous.sourceTaskId() != null;
+        String originId = retry ? previous.sourceTaskId() : previous.revisionOf();
+        String key = (retry ? RETRY : REVISION) + originId + ":" + (previous.generation() + 1L);
+        String body = store.write(new AttemptRequest(previous.id(), request.version(), request.generation()));
+        // An acknowledged attempt stays replayable even after further generations or date expiry.
+        return saved(store.replay(key, body).orElseGet(() -> {
+            Task next = previous.reapply(UUID.randomUUID().toString(), store.get(originId),
+                    request.version(), request.generation(), clock.instant(), actor);
+            return store.insert(key, body, next);
+        }));
     }
 
     private ResponseEntity<Task> derive(String id, SourceVersion request, String prefix, Actor actor,

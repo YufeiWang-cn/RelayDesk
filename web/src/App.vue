@@ -7,6 +7,7 @@ import {
 import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { canCreate, type Actor } from './actors'
+import { applications } from './attempts'
 import DeliveryInsights from './DeliveryInsights.vue'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
@@ -32,9 +33,15 @@ const taskId = ref('')
 const templateId = ref('')
 const detail = computed(() => tasks.value.find(t => t.id === taskId.value))
 const sourceTask = computed(() => tasks.value.find(t => t.id === detail.value?.sourceTaskId))
-const retryTask = computed(() => tasks.value.find(t => t.sourceTaskId === taskId.value))
+const retryTask = computed(() => applications(tasks.value, 'sourceTaskId', taskId.value).at(-1))
 const previousVersion = computed(() => tasks.value.find(t => t.id === detail.value?.revisionOf))
-const revisionTask = computed(() => tasks.value.find(t => t.revisionOf === taskId.value))
+const revisionTask = computed(() => applications(tasks.value, 'revisionOf', taskId.value).at(-1))
+const attempts = computed(() => {
+  const task = detail.value
+  if (task?.sourceTaskId) return applications(tasks.value, 'sourceTaskId', task.sourceTaskId)
+  if (task?.revisionOf) return applications(tasks.value, 'revisionOf', task.revisionOf)
+  return []
+})
 const channel = ref<Channel | 'ALL'>('ALL')
 const stage = ref<Filter>('ALL')
 const query = ref('')
@@ -324,7 +331,7 @@ onBeforeUnmount(() => {
       @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
     <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" v-model:actor="actor" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
-      :previous-version="previousVersion" :revision-task="revisionTask"
+      :previous-version="previousVersion" :revision-task="revisionTask" :attempts="attempts"
       :unverified="unverified.has(detail.id)" @uncertain="unverified.add($event)"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
@@ -337,7 +344,7 @@ onBeforeUnmount(() => {
         <h3>定时发送</h3>
         <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后补发。撤销定时可回到待发送，取消任务则终止流程。</p>
         <h3>驳回后修订</h3>
-        <p>被驳回的任务保留原记录，每一版都可创建一份修订草稿，修改后重新审核。失败重试任务不支持修订。</p>
+        <p>普通任务被驳回后保留原件和意见，创建修订草稿并修改后重新审核。失败重试任务不支持修订。</p>
         <p>打开「修订对比」可核对标题、通道、模板版本、正文和收件人变化。调研修订稿需补齐截止日期后才能提交初审。</p>
         <h3>模板日期与版本</h3>
         <p>新建或改用调研、活动模板时，请选择今天（UTC）或之后的日期。旧版普通草稿只改名称或收件人会保留原文。填写或修改日期后，预览将采用当前版本的模板。</p>
@@ -346,7 +353,10 @@ onBeforeUnmount(() => {
         <h3>模拟结果</h3>
         <p>demo-013 和 demo-099 会被拦截。首次投递时，尾号为 0 的编号模拟发送失败，其余编号模拟送达。所有通道均不会向外部发送消息。</p>
         <h3>重试失败项</h3>
-        <p>每个原任务只能为失败收件人创建一次重试草稿，需重新审核。重试时，编号末两位能被 20 整除的仍会失败，其余模拟恢复送达。</p>
+        <p>重试仅面向原任务发送失败的收件人。实际重试投递一次后不能再次重试。编号末两位能被 20 整除的仍会失败，其余模拟恢复送达。</p>
+        <h3>重新申请</h3>
+        <p>尚未投递的重试被驳回或取消后，创建人可重新申请，沿用原文和失败名单。模板日期已过时无法重新申请重试。</p>
+        <p>已取消的修订可保留修改重新申请。已驳回的修订则从该版本继续修订。新草稿都要重新提交初审。原件会打开最新申请，可在详情中查看历次申请。</p>
       </div>
       <template #footer><button class="btn primary" @click="modal = null"><Check/>知道了</button></template>
     </Panel>

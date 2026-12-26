@@ -10,7 +10,7 @@ export const detailActor = (page: Page) => page.locator('dialog[open] select[ari
 export async function createDraft(
   request: APIRequestContext,
   key: string,
-  data: Pick<Task, 'title' | 'templateId'> & { recipients: string[] },
+  data: Pick<Task, 'title' | 'templateId'> & { recipients: string[], variables?: Record<string, string> },
 ): Promise<Task> {
   const response = await request.post('/api/tasks', {
     headers: { ...actorHeaders('AUTHOR'), 'Idempotency-Key': key },

@@ -9,8 +9,12 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
   const retries = new Map<string, Set<string>>()
   for (const task of tasks) {
     if (task.status !== 'COMPLETED' || !task.sourceTaskId) continue
-    const delivered = task.receipts.filter(r => r.status === 'DELIVERED').map(r => r.recipient)
-    retries.set(task.sourceTaskId, new Set(delivered))
+    // Count each source/recipient pair at most once, independent of application order.
+    const delivered = retries.get(task.sourceTaskId) ?? new Set<string>()
+    for (const receipt of task.receipts) {
+      if (receipt.status === 'DELIVERED') delivered.add(receipt.recipient)
+    }
+    retries.set(task.sourceTaskId, delivered)
   }
 
   const total = emptyTotals()

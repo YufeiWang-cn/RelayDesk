@@ -45,6 +45,8 @@ export interface Task {
   id: string
   sourceTaskId?: string | null
   revisionOf?: string | null
+  generation?: number
+  previousAttemptId?: string | null
   scheduledAt?: string | null
   title: string
   templateId: string

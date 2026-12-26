@@ -25,7 +25,9 @@ public record Task(
         String revisionOf,
         Instant scheduledAt,
         int templateVersion,
-        Map<String, String> variables
+        Map<String, String> variables,
+        int generation,
+        String previousAttemptId
 ) {
     public Task {
         // Earlier snapshots already contain the complete V1 body. Never rebuild them from the catalog.
@@ -38,6 +40,13 @@ public record Task(
         }
         if (sourceTaskId != null && revisionOf != null) {
             throw new IllegalArgumentException("任务不能同时是重试和修订");
+        }
+        boolean derived = sourceTaskId != null || revisionOf != null;
+        // Before reapplication existed, each origin had at most one derived task of each kind.
+        if (derived && generation == 0) generation = 1;
+        if (generation < 0 || derived != (generation > 0) || (generation > 1) != (previousAttemptId != null)
+                || previousAttemptId != null && (previousAttemptId.isBlank() || previousAttemptId.equals(id))) {
+            throw new IllegalArgumentException("申请代次与历史关联不一致");
         }
         if ((status == Status.SCHEDULED) != (scheduledAt != null)) {
             throw new IllegalArgumentException("排期与任务状态不一致");
@@ -86,7 +95,7 @@ public record Task(
         return new Task(id, title, template.id(), template.channel(), message.content(),
                 Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
                 List.of(new Event(Action.CREATE, now, "", actor)), null, null, null,
-                template.version(), message.variables());
+                template.version(), message.variables(), 0, null);
     }
 
     public Task edit(long expectedVersion, String newTitle, Template template,
@@ -123,7 +132,7 @@ public record Task(
         return new Task(id, normalized, template.id(), refresh ? template.channel() : channel,
                 refresh ? message.content() : content, status, version + 1,
                 createdAt, now, nextReceipts, append(edit), null, revisionOf, null,
-                refresh ? template.version() : templateVersion, message.variables());
+                refresh ? template.version() : templateVersion, message.variables(), generation, previousAttemptId);
     }
 
     /** A rejection remains final. Its successor has a separate identity and review history. */
@@ -133,15 +142,24 @@ public record Task(
             throw new IllegalStateException("仅被驳回的普通任务可以创建修订草稿");
         }
         requireOwner(actor);
+        return revisionDraft(newId, id, 1, null, now, actor);
+    }
+
+    private Task revisionDraft(String newId, String rejectedId, int attempt, String previousId, Instant now, Actor actor) {
         List<Receipt> prepared = Receipt.prepareAll(receipts.stream().map(Receipt::recipient).toList());
+        String note = attempt == 1 ? "根据驳回意见创建修订草稿" : "第 " + attempt + " 次申请修订，保留上次取消前的修改";
         return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
-                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿", actor)), null, id, null,
-                templateVersion, variables);
+                prepared, List.of(new Event(Action.CREATE, now, note, actor)), null, rejectedId, null,
+                templateVersion, variables, attempt, previousId);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
     public Task retryDraft(String newId, long expectedVersion, Instant now, Actor actor) {
         requireVersion(expectedVersion);
+        return retryDraft(newId, 1, null, now, actor);
+    }
+
+    private Task retryDraft(String newId, int attempt, String previousId, Instant now, Actor actor) {
         if (status != Status.COMPLETED || sourceTaskId != null) {
             throw new IllegalStateException("仅已完成的原任务可以创建重试草稿");
         }
@@ -158,9 +176,45 @@ public record Task(
         int remaining = 60 - prefix.codePointCount(0, prefix.length());
         int length = Math.min(remaining, title.codePointCount(0, title.length()));
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
+        String note = attempt == 1 ? "仅重试原任务的失败项" : "第 " + attempt + " 次申请重试，仅包含原任务的失败项";
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项", actor)), id, null, null,
-                templateVersion, variables);
+                now, now, failed, List.of(new Event(Action.CREATE, now, note, actor)), id, null, null,
+                templateVersion, variables, attempt, previousId);
+    }
+
+    /** A later attempt never reopens a terminal row or inherits its approvals or schedule. */
+    public Task reapply(String newId, Task origin, long expectedVersion, int expectedGeneration, Instant now, Actor actor) {
+        requireOwner(actor);
+        requireVersion(expectedVersion);
+        if (generation < 1 || generation != expectedGeneration || generation == Integer.MAX_VALUE) {
+            throw new IllegalStateException("申请代次不匹配，请核对申请记录");
+        }
+        boolean retry = sourceTaskId != null;
+        if (status != Status.CANCELLED && !(retry && status == Status.REJECTED)) {
+            throw new IllegalStateException("仅已取消的修订或已取消、已驳回的重试可重新申请");
+        }
+        if (events.stream().anyMatch(event -> event.action() == Action.DISPATCH)
+                || receipts.stream().anyMatch(receipt -> receipt.status() != ReceiptStatus.NOT_SENT
+                && receipt.status() != ReceiptStatus.BLOCKED)) {
+            throw new IllegalStateException("已有投递记录，不能重新申请");
+        }
+        if (origin == null || !origin.id().equals(retry ? sourceTaskId : revisionOf)) {
+            throw new IllegalStateException("原任务与上次申请不匹配");
+        }
+        origin.requireOwner(actor);
+        if (retry) {
+            // Recompute from the completed task, never from client input or a cancelled receipt status.
+            Task next = origin.retryDraft(newId, generation + 1, id, now, actor);
+            if (!next.receipts().stream().map(Receipt::recipient).toList()
+                    .equals(receipts.stream().map(Receipt::recipient).toList())) {
+                throw new IllegalStateException("上次重试名单与原任务失败项不一致");
+            }
+            return next;
+        }
+        if (origin.status() != Status.REJECTED || origin.sourceTaskId() != null) {
+            throw new IllegalStateException("修订来源必须是被驳回的普通任务");
+        }
+        return revisionDraft(newId, revisionOf, generation + 1, id, now, actor);
     }
 
     private void requireVersion(long expectedVersion) {
@@ -180,7 +234,8 @@ public record Task(
         requireOwner(actor);
         Event event = new Event(Action.SCHEDULE, now, due.toString(), actor);
         return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
-                createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due, templateVersion, variables);
+                createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due, templateVersion, variables,
+                generation, previousAttemptId);
     }
 
     public Task dispatchDue(Instant now) {
@@ -229,7 +284,8 @@ public record Task(
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
-                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf, null, templateVersion, variables);
+                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf, null, templateVersion, variables,
+                generation, previousAttemptId);
     }
 
     private List<Event> append(Event event) {
