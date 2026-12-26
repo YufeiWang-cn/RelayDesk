@@ -55,7 +55,9 @@ curl -sS "$base/tasks/$id"
 | `REJECT` | `PENDING`、`REVIEW` | `REJECTED` |
 | `CANCEL` | 任一非终态 | `CANCELLED` |
 
-驳回时需提供 `note`，例如 `{"action":"REJECT","version":2,"note":"请核对活动时间"}`。意见上限 200 个 Unicode 码点。已驳回、已完成和已取消均为终态。
+驳回时需提供字符串 `note`，例如 `{"action":"REJECT","version":2,"note":"请核对活动时间"}`。去除首尾空白后上限 200 个 Unicode 码点，至少含一个可见的文字、数字、标点或符号。布尔值、数值、纯空白或仅含零宽字符的意见会得到 `400`。
+
+已驳回、已完成和已取消均为终态。取消与驳回使 `WAITING` 变为 `NOT_SENT`（未投递），`BLOCKED` 保持不变。读取旧版取消、驳回记录时也会按该规则返回，不改写历史版本和时间。`NOT_SENT` 不属于投递失败，不能用于失败重试或已完成任务的 CSV 筛选。
 
 ## 4. 查询与错误处理
 

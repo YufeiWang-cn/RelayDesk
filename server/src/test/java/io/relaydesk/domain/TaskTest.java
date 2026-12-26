@@ -80,7 +80,14 @@ class TaskTest {
                 var history = new ArrayList<>(before.events());
                 history.add(new Event(action, after.updatedAt(), "测试意见"));
                 assertEquals(history, after.events(), transition);
-                if (action != DISPATCH) {
+                if (action == REJECT || action == CANCEL) {
+                    assertEquals(List.of(
+                            new Receipt("demo-999", NOT_SENT),
+                            new Receipt("demo-013", BLOCKED),
+                            new Receipt("demo-010", NOT_SENT),
+                            new Receipt("demo-001", NOT_SENT),
+                            new Receipt("demo-099", BLOCKED)), after.receipts(), transition);
+                } else if (action != DISPATCH) {
                     assertEquals(before.receipts(), after.receipts(), transition);
                 }
             }
@@ -163,7 +170,8 @@ class TaskTest {
         Task rejected = advance(advance(advance(draft(), SUBMIT), APPROVE), REJECT);
         Task revision = rejected.revise("rev1", rejected.version(), START.plusSeconds(5));
         assertEquals(rejected.id(), revision.revisionOf());
-        assertEquals(rejected.receipts(), revision.receipts());
+        assertEquals(draft().receipts(), revision.receipts());
+        assertEquals(NOT_SENT, rejected.receipts().get(0).status());
         assertEquals(REJECTED, rejected.status());
         assertEquals(List.of(CREATE), revision.events().stream().map(Event::action).toList());
         assertThrows(IllegalStateException.class, () -> advance(revision, APPROVE));

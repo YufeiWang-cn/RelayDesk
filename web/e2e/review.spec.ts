@@ -24,6 +24,32 @@ async function openPending(page: Page, key: string) {
   return { sent, read: async (): Promise<Task> => (await page.request.get(path)).json() }
 }
 
+test('a second click after saving a draft cannot submit it for review', async ({ page }) => {
+  const title = '保存后继续编辑'
+  const created = await page.request.post('/api/tasks', {
+    headers: { 'Idempotency-Key': 'edit-double-click' },
+    data: { title, templateId: 'arrival', recipients: ['demo-005'] },
+  })
+  expect(created.status()).toBe(201)
+  const draft: Task = await created.json()
+  await page.goto('/')
+  await page.getByRole('searchbox').fill(title)
+  await button(page, '查看 ' + title).click()
+  await button(page, '编辑草稿').click()
+  await page.locator('#title').fill(title + '（新版）')
+  await button(page, '保存修改').dblclick({ delay: 125 })
+  await expect(page.locator('.detail-title')).toContainText('草稿')
+  if (await button(page, '确认提交初审').isVisible()) await button(page, '返回').click()
+  await expect(button(page, '编辑草稿')).toBeEnabled()
+  await button(page, '提交初审').dblclick({ delay: 100 })
+  await expect(button(page, '确认提交初审')).toBeVisible()
+  const saved: Task = await (await page.request.get('/api/tasks/' + draft.id)).json()
+  expect(saved.status).toBe('DRAFT')
+  expect(saved.events.map(event => event.action)).toEqual(['CREATE', 'EDIT'])
+  await button(page, '确认提交初审').click()
+  await expect(page.locator('.detail-title')).toContainText('待初审')
+})
+
 test('repeated clicks cannot approve both stages or confirm a send in one gesture', async ({ page }) => {
   const { sent, read } = await openPending(page, 'review-repeat')
   for (const [label, action, status] of [

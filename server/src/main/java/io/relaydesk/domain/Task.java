@@ -36,6 +36,10 @@ public record Task(
         }
         title = normalizeTitle(title);
         receipts = snapshot(receipts);
+        // Older terminal snapshots left undelivered recipients in WAITING.
+        if (status == Status.REJECTED || status == Status.CANCELLED) {
+            receipts = receipts.stream().map(Receipt::markNotSent).toList();
+        }
         events = snapshot(events);
     }
 
@@ -149,7 +153,7 @@ public record Task(
     }
 
     private Task transition(Action action, Status nextStatus, String note, Instant now) {
-        Event event = new Event(action, now, note);
+        Event event = Event.forAction(action, now, note);
         List<Receipt> nextReceipts = action == Action.DISPATCH
                 ? receipts.stream().map(r -> r.dispatch(sourceTaskId != null)).toList()
                 : receipts;

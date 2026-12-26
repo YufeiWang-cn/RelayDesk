@@ -15,7 +15,8 @@ const name = ref('')
 const error = ref('')
 const message = ref('')
 const confirmation = ref<{ action: 'update' | 'delete', group: Group, recipients: string[] }>()
-const locked = computed(() => busy.value || !!confirmation.value)
+const reviewMembers = ref(false)
+const locked = computed(() => busy.value || !!confirmation.value || reviewMembers.value)
 watch(locked, value => emit('lock', value), { flush: 'sync' })
 
 function clearNotice() {
@@ -30,7 +31,7 @@ async function load(preserveError = false) {
   ready.value = false
   try {
     groups.value = await request<Group[]>('groups')
-    if (!selected.value) selectedId.value = preserveError ? '' : groups.value[0]?.id ?? ''
+    if (!selected.value) selectedId.value = preserveError || selectedId.value ? '' : groups.value[0]?.id ?? ''
     ready.value = true
   } catch (e) {
     error.value += (e as Error).message
@@ -43,16 +44,35 @@ function toggle() {
   if (open.value) load()
 }
 
-function append() {
+async function append(reviewed: boolean) {
   const group = selected.value
-  if (!group || locked.value || !ready.value) return
+  if (!group || busy.value || props.disabled || confirmation.value || !ready.value || reviewed !== reviewMembers.value) return
   clearNotice()
   const current = recipientStats(props.entries)
   if (current.invalid || props.entries.length > 100) {
     error.value = current.problem + ' 当前名单未更改。'
     return
   }
-  const combined = [...new Set([...props.entries, ...group.recipients])]
+  busy.value = true
+  reviewMembers.value = false
+  let latest: Group | undefined
+  try {
+    groups.value = await request<Group[]>('groups')
+    latest = groups.value.find(g => g.id === group.id)
+    if (!latest) {
+      selectedId.value = ''
+      error.value = '「' + group.name + '」已删除，当前名单未更改。'
+      return
+    }
+    if (latest.version !== group.version) {
+      reviewMembers.value = true
+      return
+    }
+  } catch (e) {
+    error.value = '无法核对最新分组，当前名单未更改。' + (e as Error).message
+    return
+  } finally { busy.value = false }
+  const combined = [...new Set([...props.entries, ...latest.recipients])]
   if (combined.length > 100) {
     error.value = '合并后共 ' + combined.length + ' 位，超过 100 位上限。当前名单未更改。'
     return
@@ -60,7 +80,7 @@ function append() {
   const merged = recipientStats(combined)
   if (merged.problem) { error.value = merged.problem; return }
   const added = combined.length - current.unique.length
-  const duplicates = props.entries.length + group.recipients.length - combined.length
+  const duplicates = props.entries.length + latest.recipients.length - combined.length
   emit('append', combined)
   message.value = '新增 ' + added + ' 位，重复 ' + duplicates + ' 项。合并后共 ' + combined.length +
     ' 位，其中 ' + merged.blocked + ' 位将被拦截。'
@@ -144,7 +164,7 @@ async function applyChange() {
                 {{ group.name }} · {{ group.recipients.length }} 人
               </option>
             </select>
-            <button type="button" class="btn" :disabled="!selected" @click="append">加入名单</button>
+            <button type="button" class="btn" :disabled="!selected" @click="append(false)">加入名单</button>
           </div>
           <p v-else>暂无分组，可将当前收件人保存为常用分组。</p>
           <template v-if="selected">
@@ -155,7 +175,14 @@ async function applyChange() {
             </div>
           </template>
         </fieldset>
-        <div v-if="confirmation" class="confirm-group">
+        <div v-if="reviewMembers" class="confirm-group">
+          <p role="alert">分组已更新，当前名单未更改。请核对上方最新成员后再加入。</p>
+          <div class="group-actions">
+            <button type="button" class="btn" @click="reviewMembers = false">返回</button>
+            <button type="button" class="btn primary" @click="append(true)">确认加入</button>
+          </div>
+        </div>
+        <div v-else-if="confirmation" class="confirm-group">
           <p v-if="confirmation.action === 'update'">用当前名单的 {{ confirmation.recipients.length }} 位收件人替换「{{ confirmation.group.name }}」原有的 {{ confirmation.group.recipients.length }} 位收件人？</p>
           <p v-else>确认删除「{{ confirmation.group.name }}」？删除后无法恢复，已创建的任务不受影响。</p>
           <div class="group-actions">

@@ -36,6 +36,10 @@ public record Receipt(String recipient, ReceiptStatus status) {
         return new Receipt(recipient, status);
     }
 
+    Receipt markNotSent() {
+        return status == ReceiptStatus.WAITING ? new Receipt(recipient, ReceiptStatus.NOT_SENT) : this;
+    }
+
     Receipt dispatch(boolean retry) {
         if (status != ReceiptStatus.WAITING) {
             return this;

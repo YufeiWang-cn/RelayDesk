@@ -4,6 +4,7 @@ import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
+import { beginDraftRequest, finishDraftRequest } from './pendingDraft'
 import { ApiError, canEditDraft, channels, recipientStats, rejectionReason, request, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
@@ -39,8 +40,6 @@ const managingGroup = ref(false)
 const busy = ref(false)
 const stale = ref(false)
 const error = ref('')
-let previousPayload = ''
-let key = ''
 async function submit() {
   if (busy.value || managingGroup.value || stale.value || (original && !canEditDraft(original))) return
   error.value = ''
@@ -51,6 +50,7 @@ async function submit() {
   if (problem.value) return
   busy.value = true
   const body = { title: title.value.trim(), templateId: templateId.value, recipients: entries.value }
+  let pending: Awaited<ReturnType<typeof beginDraftRequest>> | undefined
   try {
     if (original) {
       const task = await request<Task>('tasks/' + encodeURIComponent(original.id) + '/edit', {
@@ -59,21 +59,26 @@ async function submit() {
       emit('edited', task)
       return
     }
-    const payload = JSON.stringify(body)
-    if (previousPayload !== payload) {
-      key = crypto.randomUUID()
-      previousPayload = payload
-    }
-    const task = await request<Task>('tasks', body, key)
+    pending = await beginDraftRequest(body)
+    const task = await request<Task>('tasks', body, pending.key)
+    if (!task?.id) throw new ApiError('未收到有效的任务编号。', 0)
+    finishDraftRequest(pending)
     emit('created', task)
   } catch (e) {
     error.value = (e as Error).message
+    if (pending) {
+      if (e instanceof ApiError && (e.status === 400 || e.status === 409)) {
+        finishDraftRequest(pending)
+      } else {
+        error.value = '创建结果未确认，请保持内容不变，点击「创建草稿」重试。' +
+          (pending.persisted ? '本标签页刷新后以相同内容重试也会复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
+      }
+    }
     if (e instanceof ApiError && e.status === 409) {
       if (original) {
         stale.value = true
         error.value += ' 本次输入已保留在表单中，请返回核对最新任务后再编辑。'
       }
-      previousPayload = ''
       emit('conflict')
     }
   } finally { busy.value = false }

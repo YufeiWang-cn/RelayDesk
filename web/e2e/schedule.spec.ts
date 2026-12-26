@@ -53,7 +53,9 @@ test('withdrawal restores approval, while cancelling a new schedule ends the tas
   await expect(page.locator('.detail-title')).toContainText('已取消')
   const saved: Task = await (await page.request.get('/api/tasks/' + id)).json()
   expect(saved.events.slice(-4).map(e => e.action)).toEqual(['SCHEDULE', 'UNSCHEDULE', 'SCHEDULE', 'CANCEL'])
-  expect(saved.receipts.map(r => r.status)).toEqual(['WAITING', 'BLOCKED', 'WAITING'])
+  expect(saved.receipts.map(r => r.status)).toEqual(['NOT_SENT', 'BLOCKED', 'NOT_SENT'])
+  await page.getByRole('button', { name: '收件人与回执（3）' }).click()
+  await expect(page.locator('.receipt .badge')).toHaveText(['未投递', '已拦截', '未投递'])
 })
 
 test('the running service dispatches once at the deadline and refreshes the open detail', async ({ page }) => {

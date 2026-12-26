@@ -1,5 +1,6 @@
 package io.relaydesk;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Task;
 import io.relaydesk.domain.Template;
@@ -20,7 +21,13 @@ import org.springframework.web.bind.annotation.*;
 class TaskApi {
     record CreateTask(String title, String templateId, List<String> recipients) {}
     record EditTask(String title, String templateId, List<String> recipients, Long version) {}
-    record ChangeTask(Action action, Long version, String note) {}
+    record ChangeTask(Action action, Long version, JsonNode note) {
+        String noteText() {
+            if (note == null || note.isNull()) return null;
+            if (!note.isTextual()) throw new IllegalArgumentException("操作意见必须是字符串");
+            return note.textValue();
+        }
+    }
     record SourceVersion(Long version) {}
     record ScheduleTask(Long version, String scheduledAt) {}
 
@@ -122,7 +129,7 @@ class TaskApi {
     @PostMapping("/tasks/{id}/actions")
     Task act(@PathVariable String id, @RequestBody ChangeTask request) {
         requireVersion(request.version());
-        Task next = store.get(id).apply(request.action(), request.version(), request.note(), clock.instant());
+        Task next = store.get(id).apply(request.action(), request.version(), request.noteText(), clock.instant());
         return store.replace(next, request.version());
     }
 

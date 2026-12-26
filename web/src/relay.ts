@@ -13,7 +13,7 @@ export const stages = {
 }
 export type Stage = keyof typeof stages
 export const receiptLabels = {
-  WAITING: '待发送', BLOCKED: '已拦截', DELIVERED: '已送达', FAILED: '发送失败',
+  WAITING: '待发送', NOT_SENT: '未投递', BLOCKED: '已拦截', DELIVERED: '已送达', FAILED: '发送失败',
 }
 export type ReceiptStatus = keyof typeof receiptLabels
 export interface Group {
@@ -57,8 +57,12 @@ export interface Task {
 export function canEditDraft(task: Task) {
   return task.status === 'DRAFT' && !task.sourceTaskId
 }
+export function hasVisibleReason(text: string) {
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text.replace(/[\u115f\u1160\u2800\u3164\uffa0]/gu, ''))
+}
 export function rejectionReason(task?: Task) {
-  return task?.events.find(event => event.action === 'REJECT')?.note?.trim() || '暂无驳回意见'
+  const reason = task?.events.find(event => event.action === 'REJECT')?.note?.trim() ?? ''
+  return hasVisibleReason(reason) ? reason : '暂无驳回意见'
 }
 export const actionLabels = {
   SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',

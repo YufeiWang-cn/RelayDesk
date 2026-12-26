@@ -115,13 +115,42 @@ class TaskApiTest {
     void rejectionRequiresAReasonAndClosesTheTask() throws Exception {
         Task draft = read(create("rejection", "提醒", "arrival", ONE), 201, Task.class);
         Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
-        error(act(pending, "REJECT", "  "), 400);
-        error(act(pending, "REJECT", "字".repeat(201)), 400);
+        String actions = TASKS + "/{id}/actions";
+        ObjectNode body = json.createObjectNode().put("action", "REJECT").put("version", pending.version());
+        error(send(post(actions, pending.id()), body), 400);
+        for (Object invalid : Arrays.asList(null, 123, false, List.of("原因"), Map.of("内容", "原因"),
+                "  ", "\u00A0", "\u200B\u2060\uFEFF", "字".repeat(201))) {
+            body.set("note", json.valueToTree(invalid));
+            error(send(post(actions, pending.id()), body), 400);
+        }
+        assertThat(detail(draft.id())).isEqualTo(pending);
         Task rejected = read(act(pending, "REJECT", "  请核对模板  "), 200, Task.class);
         assertThat(rejected.status()).isEqualTo(REJECTED);
+        assertThat(rejected.receipts()).containsExactly(new Receipt("demo-001", NOT_SENT));
         assertThat(rejected.events()).hasSize(3).last().extracting(Event::note).isEqualTo("请核对模板");
         error(act(rejected, "CANCEL", ""), 409);
+        error(mvc.perform(get(RECEIPTS_CSV, rejected.id())), 409);
         assertThat(detail(draft.id())).isEqualTo(rejected);
+    }
+
+    @Test
+    void legacyTerminalSnapshotsCloseWaitingReceiptsWithoutRevalidatingOldReasons() throws Exception {
+        Task draft = read(create("legacy-terminal", "历史任务", "arrival",
+                List.of("demo-007", "demo-013")), 201, Task.class);
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        for (Action action : List.of(Action.REJECT, Action.CANCEL)) {
+            Task terminal = pending.apply(action, pending.version(), "原意见", Instant.now());
+            ObjectNode old = json.valueToTree(terminal);
+            old.set("receipts", json.valueToTree(pending.receipts()));
+            ((ObjectNode) old.path("events").get(2)).put("note", "\u00A0");
+            Task restored = json.treeToValue(old, Task.class);
+            assertThat(restored.events().get(2).note()).isEqualTo("\u00A0");
+            assertThat(restored.version()).isEqualTo(terminal.version());
+            assertThat(restored.receipts()).containsExactly(new Receipt("demo-007", NOT_SENT), new Receipt("demo-013", BLOCKED));
+            if (restored.status() == REJECTED) {
+                assertThat(restored.revise("rev", restored.version(), Instant.now()).receipts()).isEqualTo(draft.receipts());
+            }
+        }
     }
 
     @Test
@@ -266,7 +295,9 @@ class TaskApiTest {
         Task original = read(create("revision-chain", "提醒", "arrival", List.of("demo-007", "demo-013")), 201, Task.class);
         Task pending = read(act(original, "SUBMIT", ""), 200, Task.class);
         Task review = read(act(pending, "APPROVE", ""), 200, Task.class);
-        Task rejected = read(act(review, "REJECT", "请更换模板"), 200, Task.class);
+        Task rejected = read(act(review, "REJECT", "请更换模板")
+                .andExpect(jsonPath("$.receipts[0].status").value("NOT_SENT"))
+                .andExpect(jsonPath("$.receipts[1].status").value("BLOCKED")), 200, Task.class);
         var responses = race(() -> revise(rejected), () -> revise(rejected));
         Task draft = read(responses.get(1), 201, Task.class);
         assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(draft);
@@ -280,7 +311,7 @@ class TaskApiTest {
         assertThat(draft.templateId()).isEqualTo(rejected.templateId());
         assertThat(draft.channel()).isEqualTo(rejected.channel());
         assertThat(draft.content()).isEqualTo(rejected.content());
-        assertThat(draft.receipts()).isEqualTo(rejected.receipts());
+        assertThat(draft.receipts()).isEqualTo(original.receipts());
         error(act(draft, "DISPATCH", ""), 409);
 
         Task edited = read(edit(draft, "周报", "weekly", ONE), 200, Task.class);
@@ -344,7 +375,7 @@ class TaskApiTest {
         error(mvc.perform(get(RECEIPTS_CSV, "00000000-0000-0000-0000-000000000000")), 404);
         Task done = complete(draft);
         assertThat(csv(done, "FAILED")).isEqualTo(CSV_HEADER);
-        for (String invalid : List.of("", "WAITING", "UNKNOWN")) {
+        for (String invalid : List.of("", "WAITING", "NOT_SENT", "UNKNOWN")) {
             error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", invalid)), 400);
         }
         error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", "ALL", "FAILED")), 400);
@@ -377,18 +408,22 @@ class TaskApiTest {
     }
 
     @Test
-    void cancellingAScheduledTaskClearsTheDeadlineAndLeavesReceiptsUntouched() throws Exception {
-        Task approved = approve(read(create("schedule-cancel", "定时周报", "weekly", ONE), 201, Task.class));
+    void cancellingAScheduledTaskClearsTheDeadlineAndClosesWaitingReceipts() throws Exception {
+        Task approved = approve(read(create("schedule-cancel", "定时周报", "weekly",
+                List.of("demo-001", "demo-099")), 201, Task.class));
         ObjectNode oldSnapshot = json.valueToTree(approved);
         oldSnapshot.remove("scheduledAt");
         assertThat(json.treeToValue(oldSnapshot, Task.class)).isEqualTo(approved);
 
         Task scheduled = read(schedule(approved, Instant.now().plusSeconds(7200).toString()), 200, Task.class);
-        Task cancelled = read(act(scheduled, "CANCEL", ""), 200, Task.class);
+        Task cancelled = read(act(scheduled, "CANCEL", "")
+                .andExpect(jsonPath("$.receipts[0].status").value("NOT_SENT"))
+                .andExpect(jsonPath("$.receipts[1].status").value("BLOCKED")), 200, Task.class);
         assertThat(cancelled.status()).isEqualTo(CANCELLED);
         assertThat(cancelled.scheduledAt()).isNull();
-        assertThat(cancelled.receipts()).isEqualTo(approved.receipts());
+        assertThat(cancelled.receipts()).containsExactly(new Receipt("demo-001", NOT_SENT), new Receipt("demo-099", BLOCKED));
         error(act(cancelled, "UNSCHEDULE", ""), 409);
+        error(mvc.perform(get(RECEIPTS_CSV, cancelled.id())), 409);
         assertThat(detail(approved.id())).isEqualTo(cancelled);
     }
 

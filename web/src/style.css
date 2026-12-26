@@ -268,7 +268,7 @@ tbody tr:hover .task-title strong { color: var(--accent) }
 .badge.SCHEDULED { color: #147881; background: #e2f6f7 }
 .badge.COMPLETED, .badge.DELIVERED { color: #098465; background: #e1f8f0 }
 .badge.REJECTED, .badge.FAILED { color: #c43d52; background: #fff0f2 }
-.badge.CANCELLED, .badge.BLOCKED { color: #7e8396; background: #f4f5f8 }
+.badge.CANCELLED, .badge.BLOCKED, .badge.NOT_SENT { color: #697083; background: #f4f5f8 }
 .paging { gap: 10px; padding: 13px 22px; color: var(--sub); font-size: 13px }
 .paging span { margin-right: auto }
 .paging b { font-weight: 500; min-width: 40px; text-align: center }

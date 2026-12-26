@@ -5,15 +5,18 @@ import ChannelIcon from './ChannelIcon.vue'
 import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
 import {
-  actionLabels, ApiError, canEditDraft, channels, eventLabels, localTime, receiptLabels, rejectionReason, request, stages,
+  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleReason, localTime, receiptLabels, rejectionReason, request, stages,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
 const props = defineProps<{
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
-  previousVersion?: Task, revisionTask?: Task
+  previousVersion?: Task, revisionTask?: Task, unverified: boolean
 }>()
-const emit = defineEmits<{ changed: [task: Task], created: [task: Task], open: [id: string], edit: [], close: [], conflict: [] }>()
+const emit = defineEmits<{
+  changed: [task: Task], created: [task: Task], open: [id: string], uncertain: [id: string],
+  edit: [], close: [], conflict: [],
+}>()
 type Operation = Action | 'RETRY_DRAFT' | 'REVISION'
 const nextStep: Partial<Record<Stage, Action>> = {
   DRAFT: 'SUBMIT', PENDING: 'APPROVE', REVIEW: 'CONFIRM', APPROVED: 'DISPATCH', SCHEDULED: 'UNSCHEDULE',
@@ -22,6 +25,11 @@ const primary = computed(() => nextStep[props.task.status])
 const currentTemplate = computed(() => props.templates.find(t => t.id === props.task.templateId))
 const canReject = computed(() => props.task.status === 'PENDING' || props.task.status === 'REVIEW')
 const filter = ref<ReceiptStatus | 'ALL'>('ALL')
+const receiptFilters = computed(() => {
+  const { NOT_SENT, WAITING, ...results } = receiptLabels
+  return props.task.status === 'REJECTED' || props.task.status === 'CANCELLED'
+    ? { NOT_SENT, ...results } : { WAITING, ...results }
+})
 const receipts = computed(() => props.task.receipts.filter(r => filter.value === 'ALL' || r.status === filter.value))
 const waiting = computed(() => props.task.receipts.filter(r => r.status === 'WAITING').length)
 const blocked = computed(() => props.task.receipts.filter(r => r.status === 'BLOCKED').length)
@@ -69,7 +77,7 @@ function preventHeldKey(event: KeyboardEvent) {
   }
 }
 function promptFor(action: Operation) {
-  if (confirm.value || busy.value || props.loading || stale.value) return
+  if (confirm.value || busy.value || props.loading || stale.value || props.unverified) return
   opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
   success.value = ''
   error.value = ''
@@ -86,12 +94,33 @@ function goBack() {
   error.value = ''
   nextTick(() => opener?.focus())
 }
+function validSnapshot(task: Task) {
+  return task?.id === props.task.id && Number.isSafeInteger(task.version) && task.version >= props.task.version &&
+    Object.hasOwn(stages, task.status) && Array.isArray(task.events) && Array.isArray(task.receipts)
+}
+async function reconcile(automatic: boolean) {
+  busy.value = true
+  error.value = ''
+  try {
+    // Read the authoritative state, never replay the mutation on an ambiguous response.
+    const fresh = await request<Task>('tasks/' + encodeURIComponent(props.task.id))
+    if (!validSnapshot(fresh)) throw new Error('任务数据不完整')
+    if (automatic && fresh.version === props.task.version) {
+      error.value = '尚未查到变更，请稍后再次核对。'
+      return
+    }
+    success.value = '已核对最新状态，当前为「' + stages[fresh.status] + '」。'
+    tab.value = fresh.status === 'COMPLETED' ? 'receipts' : 'events'
+    emit('changed', fresh)
+  } catch {
+    error.value = '暂时无法核对，请检查本地服务后重试。'
+  } finally { busy.value = false }
+}
 async function run(action: Operation) {
-  if (busy.value || props.loading || stale.value) return
-  if (action !== 'SUBMIT' && confirm.value !== action) return
+  if (busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
   error.value = ''
   success.value = ''
-  if (action === 'REJECT' && !note.value.trim()) { error.value = '请填写驳回意见。'; return }
+  if (action === 'REJECT' && !hasVisibleReason(note.value)) { error.value = '请填写可见的驳回意见。'; return }
   if (action === 'REJECT' && noteCount.value > 200) { error.value = '驳回意见最多 200 个字符。'; return }
   if (action === 'SCHEDULE' && (!scheduleIso.value || Date.parse(scheduleIso.value) <= Date.now())) {
     error.value = '请选择有效的未来时间。'
@@ -111,13 +140,24 @@ async function run(action: Operation) {
     const task = action === 'SCHEDULE'
       ? await request<Task>(path + '/schedule', { version, scheduledAt: scheduleIso.value })
       : await request<Task>(path + '/actions', { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) })
+    if (!validSnapshot(task) || task.version <= version) throw new ApiError('任务响应异常', 0)
     success.value = eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
     tab.value = task.status === 'COMPLETED' ? 'receipts' : 'events'
     emit('changed', task)
     nextTick(() => resultMessage.value?.focus())
   } catch (e) {
     error.value = (e as Error).message
-    if (e instanceof ApiError && e.status === 409) {
+    if (e instanceof ApiError && (e.status === 0 || e.status === 408 || e.status >= 500 || (e.status >= 200 && e.status < 300))) {
+      confirm.value = null
+      if (action === 'RETRY_DRAFT' || action === 'REVISION') {
+        stale.value = true
+        error.value += ' 请核对关联任务。'
+        emit('conflict')
+      } else {
+        emit('uncertain', props.task.id)
+        await reconcile(true)
+      }
+    } else if (e instanceof ApiError && e.status === 409) {
       stale.value = true
       confirm.value = null
       error.value += ' 请核对最新状态。'
@@ -134,10 +174,11 @@ async function run(action: Operation) {
     <div class="detail">
       <div class="detail-title">
         <h2>{{ task.title }}</h2>
-        <span :class="['badge',task.status]">{{ stages[task.status] }}</span>
+        <span v-if="unverified" class="badge PENDING">待核对</span>
+        <span v-else :class="['badge',task.status]">{{ stages[task.status] }}</span>
       </div>
       <p class="task-id">{{ task.id }}</p>
-      <div v-if="task.status === 'SCHEDULED' && task.scheduledAt" class="schedule-info">
+      <div v-if="!unverified && task.status === 'SCHEDULED' && task.scheduledAt" class="schedule-info">
         <Clock :size="17"/>
         <div>计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time></div>
       </div>
@@ -180,7 +221,7 @@ async function run(action: Operation) {
       <section v-else class="receipts">
         <div class="receipt-filters">
           <button :class="{ sel: filter === 'ALL' }" @click="filter = 'ALL'">全部 {{ task.receipts.length }}</button>
-          <button v-for="(label, name) in receiptLabels" :key="name" :class="{ sel: filter === name }" @click="filter = name">
+          <button v-for="(label, name) in receiptFilters" :key="name" :class="{ sel: filter === name }" @click="filter = name">
             {{ label }} {{ task.receipts.filter(r => r.status === name).length }}
           </button>
         </div>
@@ -194,7 +235,11 @@ async function run(action: Operation) {
       </section>
     </div>
     <template #footer>
-      <div v-if="error || (stale && loadError)" class="notice error" role="alert">
+      <div v-if="unverified" class="notice error" role="alert">
+        <CircleAlert/>操作结果待核对，当前显示上次记录。{{ busy ? '正在查询…' : error }}
+        <button v-if="!busy" class="text-btn" :disabled="loading" @click="reconcile(false)">重试刷新</button>
+      </div>
+      <div v-else-if="error || (stale && loadError)" class="notice error" role="alert">
         <CircleAlert/>{{ (stale && loadError) || error }}
         <button v-if="stale && !loading" class="text-btn" @click="emit('conflict')">重试刷新</button>
       </div>
@@ -206,6 +251,7 @@ async function run(action: Operation) {
             <label for="reason">驳回意见 <small>{{ noteCount }} / 200</small></label>
             <textarea v-model="note" :disabled="busy" id="reason" placeholder="请说明驳回原因" rows="3"></textarea>
           </template>
+          <p v-else-if="confirm === 'SUBMIT'">确认提交初审？提交后将锁定本次消息和 {{ task.receipts.length }} 位收件人的名单。</p>
           <p v-else-if="confirm === 'APPROVE'">确认初审通过？任务将进入待复核，仍需单独复核。</p>
           <p v-else-if="confirm === 'CONFIRM'">确认复核通过？任务将进入待发送，可投递 {{ waiting }} 位，已拦截 {{ blocked }} 位。此操作不会立即投递。</p>
           <p v-else-if="confirm === 'DISPATCH'">确认向 {{ waiting }} 位虚拟收件人模拟投递？已拦截 {{ blocked }} 位，不会发送真实消息。</p>
@@ -239,7 +285,7 @@ async function run(action: Operation) {
         </button>
       </div>
       <!-- Reserve the original hit area while the decision is pending, including on touch screens. -->
-      <fieldset class="task-actions" :disabled="!!confirm" @keydown="preventHeldKey">
+      <fieldset class="task-actions" :disabled="!!confirm || unverified" @keydown="preventHeldKey">
         <template v-if="primary && !stale">
           <button class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
           <button v-if="canEditDraft(task)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
@@ -249,8 +295,8 @@ async function run(action: Operation) {
           <button v-if="task.status === 'APPROVED'" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
             <Clock/>定时发送
           </button>
-          <button :key="primary" class="btn primary" :disabled="busy || loading" @click="primary === 'SUBMIT' ? run(primary) : promptFor(primary)">
-            <RefreshCw v-if="busy && !confirm" class="spin"/>{{ actionLabels[primary] }}
+          <button :key="primary" class="btn primary" :disabled="busy || loading" @click="promptFor(primary)">
+            {{ actionLabels[primary] }}
           </button>
         </template>
         <template v-else>

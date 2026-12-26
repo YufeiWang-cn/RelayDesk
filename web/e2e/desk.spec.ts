@@ -34,7 +34,7 @@ test('draft · validation, review, delivery and receipts after refresh', async (
   await recipients.fill('demo-001, demo-010，demo-013 demo-001')
   await expect(page.getByText('，已合并 1 项重复编号')).toBeVisible()
   await button(page, '创建草稿').click()
-  for (const action of ['提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送']) {
+  for (const action of ['提交初审', '确认提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送']) {
     await button(page, action).click()
   }
   await expect(page.getByText(/确认向 2 位虚拟收件人模拟投递/)).toBeVisible()
@@ -72,10 +72,18 @@ test('mobile · no horizontal overflow and a rejection needs a reason', async ({
   await button(page, '驳回').click()
   await button(page, '确认驳回').click()
   await expect(page.getByRole('alert')).toContainText('驳回意见')
+  await page.locator('#reason').fill('\u200b\u00a0\u2800')
+  await button(page, '确认驳回').click()
+  await expect(page.getByRole('alert')).toContainText('可见的驳回意见')
+  await expect(page.locator('.detail-title')).toContainText('待复核')
   await page.locator('#reason').fill('请核对模板')
   await button(page, '确认驳回').click()
   await expect(page.locator('.timeline')).toContainText('请核对模板')
   await expect(page.locator('.detail-title')).toContainText('已驳回')
+  await button(page, '收件人与回执（32）').click()
+  await expect(button(page, '未投递 31')).toBeVisible()
+  await expect(button(page, '已拦截 1')).toBeVisible()
+  await expect(page.locator('.receipts')).not.toContainText('待发送')
 })
 
 test('retry · reapprove failed recipients only and preserve both histories', async ({ page }) => {
@@ -93,7 +101,7 @@ test('retry · reapprove failed recipients only and preserve both histories', as
   await expect(page.locator('.receipt code')).toHaveText([
     'demo-010', 'demo-020', 'demo-030', 'demo-040', 'demo-050', 'demo-060', 'demo-070', 'demo-080',
   ])
-  for (const action of ['提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送', '确认模拟发送']) {
+  for (const action of ['提交初审', '确认提交初审', '初审通过', '确认初审通过', '复核通过', '确认复核通过', '模拟发送', '确认模拟发送']) {
     await button(page, action).click()
   }
   await expect(button(page, '已送达 4')).toBeVisible()
@@ -134,6 +142,7 @@ test('mobile draft · edit in place, cancel, save and submit', async ({ page }) 
   await button(page, '收件人与回执（2）').click()
   await expect(page.locator('.receipt')).toHaveText([/demo-013.*已拦截/, /demo-021.*待发送/])
   await button(page, '提交初审').click()
+  await button(page, '确认提交初审').click()
   await expect(page.locator('.detail-title')).toContainText('待初审')
   await expect(button(page, '编辑草稿')).toHaveCount(0)
   await page.reload()
@@ -183,6 +192,7 @@ test('revision · preserve rejection, edit a new draft and start a fresh review'
   await page.locator('#title').fill('调研邀请修订版')
   await button(page, '保存修改').click()
   await button(page, '提交初审').click()
+  await button(page, '确认提交初审').click()
   await expect(page.locator('.detail-title')).toContainText('待初审')
   await button(page, '查看上一版').click()
   await expect(page.locator('.detail-title')).toContainText('已驳回')

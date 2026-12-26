@@ -11,7 +11,7 @@ const pending = ref('')
 const recent = ref<ReceiptStatus | 'ALL'>()
 const error = ref('')
 const disabled = computed(() => props.loading || !!pending.value || !props.count ||
-  props.status === 'WAITING' || recent.value === props.status)
+  props.status === 'WAITING' || props.status === 'NOT_SENT' || recent.value === props.status)
 let active: AbortController | undefined
 let cooldown: number | undefined
 

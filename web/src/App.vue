@@ -19,6 +19,8 @@ const pages = {
 type Page = keyof typeof pages
 type Filter = Stage | 'ALL' | 'AUDIT'
 const tasks = ref<Task[]>([])
+// The write may have succeeded. Closing a dialog must not unlock an unverified snapshot.
+const unverified = ref(new Set<string>())
 const templates = ref<Template[]>([])
 const page = ref<Page>('tasks')
 const showMenu = ref(false)
@@ -73,6 +75,7 @@ async function load() {
     const [ts, tm] = await Promise.all([request<Task[]>('tasks'), request<Template[]>('templates')])
     if (id !== reloadId) return
     tasks.value = ts
+    unverified.value.clear()
     templates.value = tm
     ready.value = true
     if (modal.value === 'details' && !detail.value) {
@@ -114,6 +117,7 @@ function edited(task: Task) {
   openTask(task.id)
 }
 function save(task: Task, created = false) {
+  unverified.value.delete(task.id)
   ++reloadId
   loading.value = false
   const idx = tasks.value.findIndex(t => t.id === task.id)
@@ -272,10 +276,13 @@ onBeforeUnmount(() => {
                   </td>
                   <td class="task-channel"><ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }}</td>
                   <td class="task-count">{{ task.receipts.length }} <span>人</span></td>
-                  <td class="task-stage"><span :class="['badge',task.status]">{{ stages[task.status] }}</span></td>
+                  <td class="task-stage">
+                    <span v-if="unverified.has(task.id)" class="badge PENDING">待核对</span>
+                    <span v-else :class="['badge',task.status]">{{ stages[task.status] }}</span>
+                  </td>
                   <td class="task-time">
                     {{ localTime(task.createdAt) }}
-                    <time v-if="task.status === 'SCHEDULED' && task.scheduledAt" :datetime="task.scheduledAt"
+                    <time v-if="!unverified.has(task.id) && task.status === 'SCHEDULED' && task.scheduledAt" :datetime="task.scheduledAt"
                       :title="'计划发送时间（本机）' + localTime(task.scheduledAt, true)">
                       定时 {{ localTime(task.scheduledAt, true).slice(5) }}
                     </time>
@@ -309,11 +316,12 @@ onBeforeUnmount(() => {
     <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
       :previous-version="previousVersion" :revision-task="revisionTask"
+      :unverified="unverified.has(detail.id)" @uncertain="unverified.add($event)"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
         <h3>从草稿到回执</h3>
-        <p>提交草稿后，分别确认初审与复核结果。两次审核都可以填写意见并驳回。复核通过后还需选择模拟发送或定时发送。</p>
+        <p>保存草稿后，可继续编辑。确认提交初审后，分别确认初审与复核结果。两次审核都可以填写意见并驳回。复核通过后还需选择模拟发送或定时发送。</p>
         <h3>定时发送</h3>
         <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后补发。撤销定时可回到待发送，取消任务则终止流程。</p>
         <h3>驳回后修订</h3>

@@ -66,12 +66,13 @@ class TaskValidationTest {
         Task review = pending.apply(Action.APPROVE, 2, null, NOW);
         String limit = "意".repeat(199) + "📨";
         for (Task task : List.of(pending, review)) {
-            for (String invalid : Arrays.asList(null, "", "\t \n", limit + "字")) {
+            for (String invalid : Arrays.asList(null, "", "\t \n", "\u00A0\u202F\u3000", "\u200B\u200D\uFEFF",
+                    "\u2060\u202E\u00AD", "\u0301\uFE0F", "\u115F\u1160\u2800\u3164\uFFA0", limit + "字")) {
                 assertThrows(IllegalArgumentException.class,
                         () -> task.apply(Action.REJECT, task.version(), invalid, NOW));
             }
-            for (String valid : List.of("退", limit)) {
-                Task rejected = task.apply(Action.REJECT, task.version(), " " + valid + " ", NOW);
+            for (String valid : List.of("退", "👩‍💻", "请核对\n收件人", limit)) {
+                Task rejected = task.apply(Action.REJECT, task.version(), "\u00A0 " + valid + " \uFEFF", NOW);
                 assertEquals(Status.REJECTED, rejected.status());
                 assertEquals(valid, rejected.events().get(rejected.events().size() - 1).note());
             }
