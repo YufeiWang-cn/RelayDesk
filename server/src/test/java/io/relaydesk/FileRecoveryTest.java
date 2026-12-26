@@ -1,0 +1,69 @@
+package io.relaydesk;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Task;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.time.Instant;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class FileRecoveryTest {
+    @Test
+    void abruptShutdownPreservesTheLastAcknowledgedCreationAndSubmission(@TempDir Path temp) throws Exception {
+        Properties settings = new Properties();
+        try (var input = new ClassPathResource("application.properties").getInputStream()) {
+            settings.load(input);
+        }
+        // Keep all production connection options, replacing only the database location.
+        String configured = settings.getProperty("spring.datasource.url");
+        assertThat(configured).startsWith("jdbc:h2:file:./data/relaydesk");
+        String url = configured.replace("./data/relaydesk", temp.resolve("recovery").toString());
+        String id = UUID.randomUUID().toString();
+        Task draft = Task.create(id, "本地恢复验证", TemplateCatalog.require("arrival"),
+                List.of("demo-010", "demo-013"), Instant.now());
+
+        try (Connection db = DriverManager.getConnection(url)) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            store(db).insert("draft", "request", draft);
+            crash(db);
+        }
+
+        Task pending = draft.apply(Action.SUBMIT, 1, null, Instant.now());
+        try (Connection db = DriverManager.getConnection(url)) {
+            TaskStore store = store(db);
+            assertThat(store.get(id)).isEqualTo(draft);
+            store.replace(pending, draft.version());
+            crash(db);
+        }
+
+        try (Connection db = DriverManager.getConnection(url)) {
+            TaskStore store = store(db);
+            assertThat(store.get(id)).isEqualTo(pending);
+            assertThat(store.replay("draft", "request")).contains(new TaskStore.Saved(pending, false));
+        }
+    }
+
+    private static TaskStore store(Connection db) {
+        return new TaskStore(JdbcClient.create(new SingleConnectionDataSource(db, true)),
+                new ObjectMapper().findAndRegisterModules());
+    }
+
+    private static void crash(Connection db) throws Exception {
+        // Only this test's temporary file database is stopped, without a normal shutdown flush.
+        try (var command = db.createStatement()) {
+            command.execute("SHUTDOWN IMMEDIATELY");
+        }
+    }
+}

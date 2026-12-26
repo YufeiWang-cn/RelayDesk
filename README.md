@@ -84,10 +84,13 @@ flowchart LR
 | 两人同时审批 | 客户端仅提交动作和版本号。状态机校验流转，数据库按旧版本条件更新 | [并发审核测试](server/src/test/java/io/relaydesk/TaskApiTest.java) |
 | 发送后难以还原经过 | 创建时保存模板快照，状态、逐条回执与事件历史在同一行原子更新 | [任务模型](server/src/main/java/io/relaydesk/domain/Task.java) |
 | 演示数据覆盖真实操作 | 内置任务使用独立请求标识，再次启动跳过已存在的样例 | [重复初始化测试](server/src/test/java/io/relaydesk/DemoTasksTest.java) |
+| 请求已成功，进程意外退出后改动丢失 | 本地 H2 文件库使用 `WRITE_DELAY=0`，以额外的写入开销换取提交时同步写入 | [异常退出恢复测试](server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
 
 请求依次经过 [Vue 控制台](web/src/App.vue)、[HTTP 接口](server/src/main/java/io/relaydesk/TaskApi.java)、[领域规则](server/src/main/java/io/relaydesk/domain) 和 [JDBC 存储](server/src/main/java/io/relaydesk/TaskStore.java)。领域层使用纯 Java，可单独测试。接口示例、参数限制和错误码见 [API 手册](docs/api.md)。
 
 ### 适用范围
+
+异常退出测试在独立临时库中分别验证了创建草稿和提交初审后的恢复，以及同一请求标识的重放。该测试只覆盖进程和数据库异常停止，未验证硬件故障或断电场景。若自行替换数据库连接地址，需单独确认新配置的写入行为。
 
 这个项目适合演示审批机制、调试前后端和编写回归测试。三种渠道共用确定性的模拟规则，未接入运营商或邮件服务。两个审核阶段可由同一人操作，没有身份认证和角色隔离。任务列表一次加载完整快照，适合本地小数据集。请使用虚拟内容，保留默认的本机访问范围。
 
