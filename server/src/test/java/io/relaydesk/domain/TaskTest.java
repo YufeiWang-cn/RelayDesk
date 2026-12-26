@@ -1,0 +1,130 @@
+package io.relaydesk.domain;
+
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static io.relaydesk.domain.Action.*;
+import static io.relaydesk.domain.ReceiptStatus.*;
+import static io.relaydesk.domain.Status.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TaskTest {
+    private static final Instant START = Instant.parse("2025-01-01T00:00:00Z");
+    private static final Template TEMPLATE = new Template("t1", "模拟通知", Channel.SMS, "演示消息");
+    private static final List<String> TARGETS = List.of(
+            "demo-999", "demo-013", "demo-010", "demo-001", "demo-099", " demo-999 ", "demo-013");
+
+    private static Task draft() {
+        return Task.create("job1", " 模拟任务 ", TEMPLATE, TARGETS, START);
+    }
+
+    private static Task advance(Task task, Action action) {
+        return task.apply(action, task.version(), " 测试意见 ", task.updatedAt().plusSeconds(1));
+    }
+
+    @Test
+    void createsDraftWithTemplateSnapshotAndDistinctRecipientsInInputOrder() {
+        Task task = draft();
+        assertEquals("job1", task.id());
+        assertEquals("模拟任务", task.title());
+        assertEquals(TEMPLATE.id(), task.templateId());
+        assertEquals(TEMPLATE.channel(), task.channel());
+        assertEquals(TEMPLATE.content(), task.content());
+        assertEquals(DRAFT, task.status());
+        assertEquals(1L, task.version());
+        assertEquals(START, task.createdAt());
+        assertEquals(START, task.updatedAt());
+        assertEquals(List.of(new Event(CREATE, START, "")), task.events());
+        assertEquals(List.of(
+                new Receipt("demo-999", WAITING),
+                new Receipt("demo-013", BLOCKED),
+                new Receipt("demo-010", WAITING),
+                new Receipt("demo-001", WAITING),
+                new Receipt("demo-099", BLOCKED)), task.receipts());
+    }
+
+    @Test
+    void checksEveryActionInEveryStatus() {
+        Task draft = draft();
+        Task pending = advance(draft, SUBMIT);
+        Task review = advance(pending, APPROVE);
+        Task approved = advance(review, CONFIRM);
+        checkTransitions(draft, Map.of(SUBMIT, PENDING, CANCEL, CANCELLED));
+        checkTransitions(pending, Map.of(APPROVE, REVIEW, REJECT, REJECTED, CANCEL, CANCELLED));
+        checkTransitions(review, Map.of(CONFIRM, APPROVED, REJECT, REJECTED, CANCEL, CANCELLED));
+        checkTransitions(approved, Map.of(DISPATCH, COMPLETED, CANCEL, CANCELLED));
+        checkTransitions(advance(approved, DISPATCH), Map.of());
+        checkTransitions(advance(pending, REJECT), Map.of());
+        checkTransitions(advance(draft, CANCEL), Map.of());
+    }
+
+    private static void checkTransitions(Task before, Map<Action, Status> allowed) {
+        for (Action action : Action.values()) {
+            String transition = before.status() + " / " + action;
+            if (action == CREATE) {
+                assertThrows(IllegalArgumentException.class, () -> advance(before, action), transition);
+            } else if (!allowed.containsKey(action)) {
+                assertThrows(IllegalStateException.class, () -> advance(before, action), transition);
+            } else {
+                Task after = advance(before, action);
+                assertEquals(allowed.get(action), after.status(), transition);
+                assertEquals(before.version() + 1, after.version(), transition);
+                assertEquals(START, after.createdAt(), transition);
+                assertEquals(before.updatedAt().plusSeconds(1), after.updatedAt(), transition);
+                var history = new ArrayList<>(before.events());
+                history.add(new Event(action, after.updatedAt(), "测试意见"));
+                assertEquals(history, after.events(), transition);
+                if (action != DISPATCH) {
+                    assertEquals(before.receipts(), after.receipts(), transition);
+                }
+            }
+        }
+    }
+
+    @Test
+    void dispatchOnlyChangesWaitingReceiptsAndRecordsOneEventPerStep() {
+        Task approved = advance(advance(advance(draft(), SUBMIT), APPROVE), CONFIRM);
+        Task completed = approved.apply(DISPATCH, 4L, null, START.plusSeconds(4));
+        assertEquals(COMPLETED, completed.status());
+        assertEquals(5L, completed.version());
+        assertEquals(List.of(CREATE, SUBMIT, APPROVE, CONFIRM, DISPATCH),
+                completed.events().stream().map(Event::action).toList());
+        assertEquals("", completed.events().get(4).note());
+        assertEquals(List.of(
+                new Receipt("demo-999", DELIVERED),
+                new Receipt("demo-013", BLOCKED),
+                new Receipt("demo-010", FAILED),
+                new Receipt("demo-001", DELIVERED),
+                new Receipt("demo-099", BLOCKED)), completed.receipts());
+        assertEquals(draft().receipts(), approved.receipts());
+        assertEquals(4, approved.events().size());
+        assertEquals(APPROVED, approved.status());
+    }
+
+    @Test
+    void rejectsBothStaleAndFutureVersionsWithoutChangingTask() {
+        Task pending = advance(draft(), SUBMIT);
+        assertThrows(IllegalStateException.class, () -> pending.apply(APPROVE, 1, null, START));
+        assertThrows(IllegalStateException.class, () -> pending.apply(CANCEL, 3, null, START));
+        assertEquals(advance(draft(), SUBMIT), pending);
+        assertEquals(REVIEW, advance(pending, APPROVE).status());
+    }
+
+    @Test
+    void snapshotsAreImmutableEvenWhenReconstructedWithMutableLists() {
+        Task original = draft();
+        var receipts = new ArrayList<>(original.receipts());
+        var events = new ArrayList<>(original.events());
+        Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
+                original.content(), original.status(), original.version(), START, START, receipts, events);
+        receipts.clear();
+        events.clear();
+        assertEquals(original, restored);
+        assertThrows(UnsupportedOperationException.class, () -> restored.events().clear());
+        assertThrows(UnsupportedOperationException.class, () -> restored.receipts().clear());
+    }
+}

@@ -1,0 +1,184 @@
+package io.relaydesk;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Event;
+import io.relaydesk.domain.Receipt;
+import io.relaydesk.domain.Task;
+import io.relaydesk.domain.Template;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import static io.relaydesk.domain.ReceiptStatus.*;
+import static io.relaydesk.domain.Status.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.blankOrNullString;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:apitest;DB_CLOSE_DELAY=-1", "relaydesk.seed=false"})
+@AutoConfigureMockMvc
+class TaskApiTest {
+    private static final String TASKS = "/api/tasks";
+    private static final List<String> ONE = List.of("demo-001");
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+
+    @Test
+    void dispatchPreservesTemplateAndBlockedRecipientsAndRecordsEveryTransition() throws Exception {
+        Template template = Arrays.stream(read(mvc.perform(get("/api/templates")), 200, Template[].class))
+                .filter(t -> t.id().equals("arrival")).findFirst().orElseThrow();
+        Task draft = read(create("delivery", "  到达提醒  ", "arrival",
+                List.of("demo-001", "demo-013", " demo-001 ", "demo-010", "demo-099")), 201, Task.class);
+        assertThat(draft.title()).isEqualTo("到达提醒");
+        assertThat(draft.templateId()).isEqualTo(template.id());
+        assertThat(draft.channel()).isEqualTo(template.channel());
+        assertThat(draft.content()).isEqualTo(template.content());
+        assertThat(draft.status()).isEqualTo(DRAFT);
+        assertThat(draft.version()).isOne();
+        assertThat(draft.receipts()).containsExactly(new Receipt("demo-001", WAITING), new Receipt("demo-013", BLOCKED),
+                new Receipt("demo-010", WAITING), new Receipt("demo-099", BLOCKED));
+
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        assertThat(pending.status()).isEqualTo(PENDING);
+        Task review = read(act(pending, "APPROVE", ""), 200, Task.class);
+        assertThat(review.status()).isEqualTo(REVIEW);
+        Task approved = read(act(review, "CONFIRM", ""), 200, Task.class);
+        assertThat(approved.status()).isEqualTo(APPROVED);
+        assertThat(approved.receipts()).isEqualTo(draft.receipts());
+        Task done = read(act(approved, "DISPATCH", ""), 200, Task.class);
+        assertThat(done.status()).isEqualTo(COMPLETED);
+        assertThat(done.version()).isEqualTo(5);
+        assertThat(done.events()).extracting(Event::action).containsExactly(
+                Action.CREATE, Action.SUBMIT, Action.APPROVE, Action.CONFIRM, Action.DISPATCH);
+        assertThat(done.receipts()).containsExactly(new Receipt("demo-001", DELIVERED), new Receipt("demo-013", BLOCKED),
+                new Receipt("demo-010", FAILED), new Receipt("demo-099", BLOCKED));
+        error(act(done, "DISPATCH", ""), 409);
+        assertThat(detail(draft.id())).isEqualTo(done);
+    }
+
+    @Test
+    void invalidRequestsReturnMessagesAndDoNotConsumeTheKey() throws Exception {
+        error(create(null, "提醒", "arrival", ONE), 400);
+        error(create("bad/key", "提醒", "arrival", ONE), 400);
+        error(create("k".repeat(81), "提醒", "arrival", ONE), 400);
+        error(create("validation", "  ", "arrival", ONE), 400);
+        error(create("validation", "字".repeat(61), "arrival", ONE), 400);
+        error(create("validation", "提醒", "unknown", ONE), 400);
+        error(create("validation", "提醒", "arrival", List.of()), 400);
+        error(create("validation", "提醒", "arrival", Collections.nCopies(101, "demo-001")), 400);
+        error(create("validation", "提醒", "arrival", List.of("demo-000")), 400);
+        error(create("validation", "提醒", "arrival", List.of("demo-013", "demo-099")), 400);
+        Task draft = read(create("validation", "字".repeat(60), "arrival", ONE), 201, Task.class);
+        error(act(draft, "UNKNOWN", ""), 400);
+        error(act(draft, "CREATE", ""), 400);
+        error(act(draft, "DISPATCH", ""), 409);
+        assertThat(detail(draft.id())).isEqualTo(draft);
+        error(mvc.perform(get(TASKS + "/{id}", "00000000-0000-0000-0000-000000000000")), 404);
+    }
+
+    @Test
+    void rejectionRequiresAReasonAndClosesTheTask() throws Exception {
+        Task draft = read(create("rejection", "提醒", "arrival", ONE), 201, Task.class);
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        error(act(pending, "REJECT", "  "), 400);
+        error(act(pending, "REJECT", "字".repeat(201)), 400);
+        Task rejected = read(act(pending, "REJECT", "  请核对模板  "), 200, Task.class);
+        assertThat(rejected.status()).isEqualTo(REJECTED);
+        assertThat(rejected.events()).hasSize(3).last().extracting(Event::note).isEqualTo("请核对模板");
+        error(act(rejected, "CANCEL", ""), 409);
+        assertThat(detail(draft.id())).isEqualTo(rejected);
+    }
+
+    @Test
+    void concurrentCreationAndLaterReplayReturnOneTaskInItsCurrentState() throws Exception {
+        Task earlier = read(create("earlier", "较早任务", "arrival", ONE), 201, Task.class);
+        Callable<ResultActions> request = () -> create("retry.v1_1-a", "提醒", "arrival", ONE);
+        var responses = race(request, request);
+        Task draft = read(responses.get(1), 201, Task.class);
+        assertThat(read(responses.get(0), 200, Task.class)).isEqualTo(draft);
+        Task cancelled = read(act(draft, "CANCEL", ""), 200, Task.class);
+        assertThat(cancelled.status()).isEqualTo(CANCELLED);
+        assertThat(read(request.call(), 200, Task.class)).isEqualTo(cancelled);
+        error(create("retry.v1_1-a", "不同标题", "arrival", ONE), 409);
+        Task[] tasks = read(mvc.perform(get(TASKS)), 200, Task[].class);
+        assertThat(tasks).startsWith(cancelled, earlier);
+        assertThat(tasks).filteredOn(t -> t.id().equals(draft.id())).hasSize(1);
+    }
+
+    @Test
+    void onlyOneDecisionCanCommitAgainstTheSameVersion() throws Exception {
+        Task draft = read(create("decision", "提醒", "arrival", ONE), 201, Task.class);
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        error(act(draft, "CANCEL", ""), 409);
+        var responses = race(() -> act(pending, "APPROVE", ""), () -> act(pending, "REJECT", "请修正"));
+        Task winner = read(responses.get(0), 200, Task.class);
+        error(responses.get(1), 409);
+        assertThat(winner.version()).isEqualTo(3);
+        assertThat(winner.status()).isIn(REVIEW, REJECTED);
+        assertThat(winner.events()).extracting(Event::action).containsExactly(
+                Action.CREATE, Action.SUBMIT, winner.status() == REVIEW ? Action.APPROVE : Action.REJECT);
+        assertThat(detail(draft.id())).isEqualTo(winner);
+    }
+
+    private ResultActions create(String key, String title, String template, List<String> recipients) throws Exception {
+        var request = post(TASKS);
+        if (key != null) request.header("Idempotency-Key", key);
+        return send(request, Map.of("title", title, "templateId", template, "recipients", recipients));
+    }
+
+    private ResultActions act(Task task, String action, String note) throws Exception {
+        return send(post(TASKS + "/{id}/actions", task.id()),
+                Map.of("version", task.version(), "action", action, "note", note));
+    }
+
+    private ResultActions send(MockHttpServletRequestBuilder request, Object body) throws Exception {
+        return mvc.perform(request.contentType(APPLICATION_JSON).content(json.writeValueAsBytes(body)));
+    }
+
+    private Task detail(String id) throws Exception {
+        return read(mvc.perform(get(TASKS + "/{id}", id)), 200, Task.class);
+    }
+
+    private <T> T read(ResultActions result, int code, Class<T> type) throws Exception {
+        byte[] body = result.andExpect(status().is(code)).andReturn().getResponse().getContentAsByteArray();
+        return json.readValue(body, type);
+    }
+
+    private void error(ResultActions result, int code) throws Exception {
+        result.andExpect(status().is(code)).andExpect(jsonPath("$.message", not(blankOrNullString())));
+    }
+
+    private List<ResultActions> race(Callable<ResultActions> first, Callable<ResultActions> second) throws Exception {
+        var start = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var a = pool.submit(() -> { start.await(5, TimeUnit.SECONDS); return first.call(); });
+            var b = pool.submit(() -> { start.await(5, TimeUnit.SECONDS); return second.call(); });
+            return Stream.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS))
+                    .sorted(Comparator.comparingInt(r -> r.andReturn().getResponse().getStatus())).toList();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+}

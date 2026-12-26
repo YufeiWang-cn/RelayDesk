@@ -1,0 +1,61 @@
+# 一条任务的完整生命周期
+
+服务默认监听 `http://127.0.0.1:8080`。示例使用 Bash 和 curl。所有时间均为 UTC，任务编号与时间由服务生成。
+
+## 1. 查看模板，创建草稿
+
+```sh
+base=http://127.0.0.1:8080/api
+curl -sS "$base/templates"
+curl -i "$base/tasks" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-arrival-1' \
+  -d '{"title":"周末到站提醒","templateId":"arrival","recipients":["demo-001","demo-010","demo-013","demo-001"]}'
+```
+
+首次返回 `201`，状态为 `DRAFT`，版本为 1。相同请求标识和相同字段值重试返回 `200` 和原任务的最新快照。修改标题或收件人顺序后复用标识会得到 `409`。新任务需换一个标识。
+
+- 请求标识为 1–80 个英文字母、数字、点、下划线或连字符。
+- 标题去除首尾空白后为 1–60 个 Unicode 码点。收件人数组含 1–100 项，先检查数量，再去除首尾空白并按首次出现顺序去重。
+- 仅接受 `demo-001` 至 `demo-999`。`demo-013` 与 `demo-099` 在创建时拦截。全部被拦截时拒绝创建。
+- 返回的 `content` 和 `channel` 是创建时保存的模板快照。客户端不能直接指定状态、回执或模板内容。
+
+## 2. 提交、初审、复核与投递
+
+将草稿响应里的 `id` 复制给下方变量。示例假定使用新建的草稿，实际客户端应读取每次响应中的最新 `version`。
+
+```sh
+id='替换为响应中的任务编号'
+act() {
+  curl -sS "$base/tasks/$id/actions" \
+    -H 'Content-Type: application/json' \
+    -d "{\"action\":\"$1\",\"version\":$2}"
+  echo
+}
+act SUBMIT 1
+act APPROVE 2
+act CONFIRM 3
+act DISPATCH 4
+curl -sS "$base/tasks/$id"
+```
+
+最终应有 **3 位收件人、5 条事件、版本 5**。其中 `demo-001` 送达，`demo-010` 失败，`demo-013` 仍为拦截。任务状态 `COMPLETED` 代表本次模拟已经结束，是否送达由每条回执决定。
+
+## 3. 其他分支
+
+| 操作 | 可操作状态 | 目标状态 |
+| --- | --- | --- |
+| `SUBMIT` | `DRAFT` | `PENDING` |
+| `APPROVE` | `PENDING` | `REVIEW` |
+| `CONFIRM` | `REVIEW` | `APPROVED` |
+| `DISPATCH` | `APPROVED` | `COMPLETED` |
+| `REJECT` | `PENDING`、`REVIEW` | `REJECTED` |
+| `CANCEL` | 任一非终态 | `CANCELLED` |
+
+驳回时需提供 `note`，例如 `{"action":"REJECT","version":2,"note":"请核对活动时间"}`。意见上限 200 个 Unicode 码点。已驳回、已完成和已取消均为终态。
+
+## 4. 查询与错误处理
+
+- `GET /api/tasks` 按创建顺序从新到旧返回完整任务数组，适用于本地小数据集。
+- `GET /api/tasks/{id}` 返回单条任务及回执和事件。状态变更请求超时后，先读取详情再决定下一步。
+- 业务错误以 `{"message":"…"}` 返回。输入非法为 `400`，任务不存在为 `404`，状态、版本或幂等请求冲突为 `409`。并发操作时只有第一个版本匹配的更新生效。
