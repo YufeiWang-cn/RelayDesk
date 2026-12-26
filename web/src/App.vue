@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowRight, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ClipboardCheck,
   FileText, Inbox, Layers, ListChecks, Menu, Plus, RefreshCw, Search, Send, ShieldCheck, X,
@@ -118,7 +118,47 @@ function save(task: Task, created = false) {
     openTask(task.id)
   }
 }
-onMounted(load)
+const detailPanel = ref<InstanceType<typeof TaskDetails>>()
+const nextCheck = new WeakMap<Task, number>()
+let pollTimer: number | undefined
+let polling = false
+function canCheck(task: Task) {
+  if (loading.value || document.hidden || page.value !== 'tasks') return false
+  if (modal.value === 'details') return task.id === taskId.value && !detailPanel.value?.hasPendingAction
+  return modal.value === null
+}
+async function checkDueTasks() {
+  if (polling) return
+  const now = Date.now()
+  const due = tasks.value.filter(task => task.status === 'SCHEDULED' && task.scheduledAt &&
+    Date.parse(task.scheduledAt) <= now && (nextCheck.get(task) ?? 0) <= now && canCheck(task))
+  if (!due.length) return
+  polling = true
+  const generation = reloadId
+  try {
+    // Limit each pass and rotate overdue tasks so one slow service cannot start a request storm.
+    due.sort((a, b) => (nextCheck.get(a) ?? 0) - (nextCheck.get(b) ?? 0))
+    await Promise.all(due.slice(0, 3).map(async task => {
+      try {
+        const fresh = await request<Task>('tasks/' + encodeURIComponent(task.id))
+        nextCheck.set(task, Date.now() + 2000)
+        const index = tasks.value.indexOf(task)
+        if (generation !== reloadId || index < 0 || !canCheck(task)) return
+        if (fresh.id === task.id && fresh.version > task.version) tasks.value[index] = fresh
+      } catch {
+        nextCheck.set(task, Date.now() + 15000)
+      }
+    }))
+  } finally { polling = false }
+}
+onMounted(() => {
+  load()
+  pollTimer = window.setInterval(checkDueTasks, 2500)
+})
+onBeforeUnmount(() => {
+  ++reloadId
+  window.clearInterval(pollTimer)
+})
 </script>
 
 <template>
@@ -220,7 +260,13 @@ onMounted(load)
                   <td class="task-channel"><ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }}</td>
                   <td class="task-count">{{ task.receipts.length }} <span>人</span></td>
                   <td class="task-stage"><span :class="['badge',task.status]">{{ stages[task.status] }}</span></td>
-                  <td class="task-time">{{ localTime(task.createdAt) }}</td>
+                  <td class="task-time">
+                    {{ localTime(task.createdAt) }}
+                    <time v-if="task.status === 'SCHEDULED' && task.scheduledAt" :datetime="task.scheduledAt"
+                      :title="'计划发送时间（本机）' + localTime(task.scheduledAt, true)">
+                      定时 {{ localTime(task.scheduledAt, true).slice(5) }}
+                    </time>
+                  </td>
                   <td class="task-open"><button class="text-btn" :aria-label="'查看 ' + task.title" @click.stop="openTask(task.id)">详情 <ChevronRight :size="15"/></button></td>
                 </tr>
               </tbody>
@@ -247,7 +293,7 @@ onMounted(load)
       :initial-channel="channel" :draft="modal === 'edit' ? detail : undefined" :loading="loading" :load-error="error"
       :previous-version="modal === 'edit' ? previousVersion : undefined"
       @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
-    <TaskDetails v-if="modal === 'details' && detail" :key="detail.id" :task="detail" :templates="templates"
+    <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
       :previous-version="previousVersion" :revision-task="revisionTask"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
@@ -255,6 +301,8 @@ onMounted(load)
       <div class="rules">
         <h3>从草稿到回执</h3>
         <p>新建草稿后，依次提交初审、通过初审、通过复核，最后点击「模拟发送」。初审和复核时都可以填写意见并驳回。</p>
+        <h3>定时发送</h3>
+        <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后补发。撤销定时可回到待发送，取消任务则终止流程。</p>
         <h3>驳回后修订</h3>
         <p>被驳回的任务保留原记录，每一版都可创建一份修订草稿，修改后重新审核。失败重试任务不支持修订。</p>
         <h3>虚拟收件人</h3>

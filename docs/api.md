@@ -1,6 +1,6 @@
 # 一条任务的完整生命周期
 
-服务默认监听 `http://127.0.0.1:8080`。示例使用 Bash 和 curl。所有时间均为 UTC，任务编号与时间由服务生成。
+服务默认监听 `http://127.0.0.1:8080`。示例使用 Bash 和 curl。服务生成任务编号和操作时间，返回的时间统一为 UTC。定时发送时由客户端提供带时区偏移的计划时间。
 
 ## 1. 查看模板，创建草稿
 
@@ -49,6 +49,9 @@ curl -sS "$base/tasks/$id"
 | `APPROVE` | `PENDING` | `REVIEW` |
 | `CONFIRM` | `REVIEW` | `APPROVED` |
 | `DISPATCH` | `APPROVED` | `COMPLETED` |
+| [设置定时发送](#10-设置与撤销定时发送) | `APPROVED` | `SCHEDULED` |
+| `UNSCHEDULE` | `SCHEDULED` | `APPROVED` |
+| 服务自动处理到期任务 | `SCHEDULED` | `COMPLETED` |
 | `REJECT` | `PENDING`、`REVIEW` | `REJECTED` |
 | `CANCEL` | 任一非终态 | `CANCELLED` |
 
@@ -149,3 +152,23 @@ curl -sS "$base/groups"
 分组名称去除首尾空白后为 1–30 个 Unicode 码点，区分大小写，不能含控制字符。名单与第 1 节的校验规则相同，保存前最多 100 项，去重后至少有 1 位可投递。更新和删除必须提交当前版本，参数错误返回 `400`，分组不存在返回 `404`，版本冲突返回 `409`。遇到冲突请重新查询，核对最新成员后再决定是否修改。
 
 任务接口直接接收展开后的 `recipients` 数组。分组只用于准备名单，不建立与历史任务的动态关联。
+
+## 10. 设置与撤销定时发送
+
+用新的请求标识创建一份任务，按第 2 节执行到 `act CONFIRM 3`，先保留在 `APPROVED`。将下面的时间替换为未来时刻，使用当前版本号请求 `POST /api/tasks/{id}/schedule`。
+
+```sh
+curl -i "$base/tasks/$id/schedule" \
+  -H 'Content-Type: application/json' \
+  -d '{"version":4,"scheduledAt":"2030-05-01T10:30:00+08:00"}'
+curl -sS "$base/tasks/$id"
+```
+
+成功返回 `200`、版本 5 和状态 `SCHEDULED`。示例中的 `scheduledAt` 转换为 `2030-05-01T02:30:00Z`，`SCHEDULE` 事件的 `note` 保留该计划时间。此时回执不变。服务到期后模拟投递，写入一条 `DISPATCH` 事件，状态变为 `COMPLETED`，清空 `scheduledAt`。投递结果以该次更新后的回执为准。
+
+- **撤销排期**可执行 `act UNSCHEDULE 5`。任务返回 `APPROVED`，保留复核结果。再次排期或手动投递时使用新版本。
+- **终止任务**可在已排期时执行 `act CANCEL 5`。任务进入 `CANCELLED`。撤销和终止均清空计划时间，历史事件仍可查询。
+- **时间校验**要求 ISO 8601 字符串包含 `Z` 或明确的 UTC 偏移，晚于服务端当前时间，UTC 年份不超过 9999。无效输入或向 `/actions` 提交 `SCHEDULE` 返回 `400`。
+- **并发冲突**返回 `409`。未通过复核、重复排期或向已排期任务手动提交 `DISPATCH` 也返回 `409`。发生超时或冲突时，请先查询任务当前状态与版本。
+
+服务按计划时间从早到晚扫描到期任务，同一时间按任务创建顺序处理。每批上限为 100，批次之间间隔 2 秒。浏览器可以关闭。使用同一文件数据库重启服务后，已到期且未撤销或取消的任务会继续处理。

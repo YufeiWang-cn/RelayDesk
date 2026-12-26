@@ -3,6 +3,9 @@ package io.relaydesk;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaydesk.domain.Task;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -47,9 +50,9 @@ class TaskStore {
     Saved insert(String key, String body, Task task) {
         try {
             jdbc.sql("""
-                    INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot)
-                    VALUES (?, ?, ?, ?, ?)
-                    """).params(task.id(), key, body, task.version(), write(task)).update();
+                    INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """).params(task.id(), key, body, task.version(), write(task), dueTime(task)).update();
             return new Saved(task, true);
         } catch (DuplicateKeyException duplicate) {
             // A concurrent request can win the insert after our optimistic lookup.
@@ -58,14 +61,28 @@ class TaskStore {
     }
 
     Task replace(Task task, long expectedVersion) {
-        int changed = jdbc.sql("""
-                UPDATE message_task SET revision = ?, snapshot = ?
-                WHERE task_id = ? AND revision = ?
-                """).params(task.version(), write(task), task.id(), expectedVersion).update();
-        if (changed != 1) {
+        if (!replaceIfCurrent(task, expectedVersion)) {
             throw new IllegalStateException("任务已被更新，请刷新后重试");
         }
         return task;
+    }
+
+    boolean replaceIfCurrent(Task task, long expectedVersion) {
+        return jdbc.sql("""
+                UPDATE message_task SET revision = ?, snapshot = ?, scheduled_at = ?
+                WHERE task_id = ? AND revision = ?
+                """).params(task.version(), write(task), dueTime(task), task.id(), expectedVersion).update() == 1;
+    }
+
+    List<String> dueIds(Instant now) {
+        return jdbc.sql("""
+                SELECT task_id FROM message_task WHERE scheduled_at <= ?
+                ORDER BY scheduled_at, seq LIMIT 100
+                """).param(now.atOffset(ZoneOffset.UTC)).query(String.class).list();
+    }
+
+    private static OffsetDateTime dueTime(Task task) {
+        return task.scheduledAt() == null ? null : task.scheduledAt().atOffset(ZoneOffset.UTC);
     }
 
     String write(Object value) {

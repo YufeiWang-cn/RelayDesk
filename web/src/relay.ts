@@ -8,7 +8,7 @@ export const channels = {
 export type Channel = keyof typeof channels
 export const channelIds: Channel[] = ['SMS', 'EMAIL', 'RCS']
 export const stages = {
-  DRAFT: '草稿', PENDING: '待初审', REVIEW: '待复核', APPROVED: '待发送',
+  DRAFT: '草稿', PENDING: '待初审', REVIEW: '待复核', APPROVED: '待发送', SCHEDULED: '已排期',
   REJECTED: '已驳回', COMPLETED: '已完成', CANCELLED: '已取消',
 }
 export type Stage = keyof typeof stages
@@ -42,6 +42,7 @@ export interface Task {
   id: string
   sourceTaskId?: string | null
   revisionOf?: string | null
+  scheduledAt?: string | null
   title: string
   templateId: string
   channel: Channel
@@ -61,11 +62,12 @@ export function rejectionReason(task?: Task) {
 }
 export const actionLabels = {
   SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',
-  DISPATCH: '模拟发送', REJECT: '驳回', CANCEL: '取消任务',
+  DISPATCH: '模拟发送', SCHEDULE: '定时发送', UNSCHEDULE: '撤销定时', REJECT: '驳回', CANCEL: '取消任务',
 }
 export type Action = keyof typeof actionLabels
 export const eventLabels: Record<string, string> = {
   CREATE: '创建草稿', EDIT: '编辑草稿', ...actionLabels, REJECT: '已驳回', DISPATCH: '完成模拟发送', CANCEL: '已取消任务',
+  SCHEDULE: '设置定时发送', UNSCHEDULE: '已撤销定时',
 }
 
 const two = (n: number) => String(n).padStart(2, '0')

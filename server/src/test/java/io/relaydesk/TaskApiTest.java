@@ -16,6 +16,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
@@ -48,6 +51,7 @@ class TaskApiTest {
     private static final String EDIT = TASKS + "/{id}/edit";
     private static final String RETRY_DRAFT = TASKS + "/{id}/retry-draft";
     private static final String REVISION = TASKS + "/{id}/revision";
+    private static final String SCHEDULE = TASKS + "/{id}/schedule";
     private static final String RECEIPTS_CSV = TASKS + "/{id}/receipts.csv";
     private static final String CSV_HEADER = "\uFEFF任务编号,任务版本,投递通道,虚拟收件人,回执状态,投递完成时间(UTC)\r\n";
     private static final List<String> ONE = List.of("demo-001");
@@ -347,6 +351,74 @@ class TaskApiTest {
         error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("stats", "FAILED")), 400);
         error(mvc.perform(get(RECEIPTS_CSV, done.id()).param("status", "ALL").param("extra", "true")), 400);
         assertThat(detail(done.id())).isEqualTo(done);
+    }
+
+    @Test
+    void schedulingHonorsTheOffsetAndUnschedulingRestoresApprovalWithoutSending() throws Exception {
+        Task approved = approve(read(create("schedule-offset", "定时提醒", "arrival", ONE), 201, Task.class));
+        Instant due = Instant.ofEpochSecond(Instant.now().getEpochSecond() + 3600);
+        String offsetTime = due.atOffset(ZoneOffset.ofHours(8)).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+        Task scheduled = read(schedule(approved, offsetTime), 200, Task.class);
+        assertThat(scheduled.status()).isEqualTo(SCHEDULED);
+        assertThat(scheduled.scheduledAt()).isEqualTo(due);
+        assertThat(scheduled.version()).isEqualTo(approved.version() + 1);
+        assertThat(scheduled.events()).last().extracting(Event::action).isEqualTo(Action.SCHEDULE);
+        assertThat(scheduled.receipts()).isEqualTo(approved.receipts());
+        error(act(scheduled, "DISPATCH", ""), 409);
+        error(schedule(scheduled, due.plusSeconds(60).toString()), 409);
+        assertThat(detail(approved.id())).isEqualTo(scheduled);
+
+        Task restored = read(act(scheduled, "UNSCHEDULE", ""), 200, Task.class);
+        assertThat(restored.status()).isEqualTo(APPROVED);
+        assertThat(restored.scheduledAt()).isNull();
+        assertThat(restored.events()).last().extracting(Event::action).isEqualTo(Action.UNSCHEDULE);
+        assertThat(restored.receipts()).isEqualTo(approved.receipts());
+        assertThat(detail(approved.id())).isEqualTo(restored);
+    }
+
+    @Test
+    void cancellingAScheduledTaskClearsTheDeadlineAndLeavesReceiptsUntouched() throws Exception {
+        Task approved = approve(read(create("schedule-cancel", "定时周报", "weekly", ONE), 201, Task.class));
+        ObjectNode oldSnapshot = json.valueToTree(approved);
+        oldSnapshot.remove("scheduledAt");
+        assertThat(json.treeToValue(oldSnapshot, Task.class)).isEqualTo(approved);
+
+        Task scheduled = read(schedule(approved, Instant.now().plusSeconds(7200).toString()), 200, Task.class);
+        Task cancelled = read(act(scheduled, "CANCEL", ""), 200, Task.class);
+        assertThat(cancelled.status()).isEqualTo(CANCELLED);
+        assertThat(cancelled.scheduledAt()).isNull();
+        assertThat(cancelled.receipts()).isEqualTo(approved.receipts());
+        error(act(cancelled, "UNSCHEDULE", ""), 409);
+        assertThat(detail(approved.id())).isEqualTo(cancelled);
+    }
+
+    @Test
+    void schedulingRequiresCurrentApprovalAndAnExplicitFutureInstant() throws Exception {
+        Task draft = read(create("schedule-invalid", "提醒", "arrival", ONE), 201, Task.class);
+        Instant future = Instant.now().plusSeconds(3600);
+        error(schedule(draft, future.toString()), 409);
+        Task approved = approve(draft);
+        error(schedule(draft, future.toString()), 409);
+        error(act(approved, "SCHEDULE", ""), 400);
+        error(schedule(approved, "tomorrow"), 400);
+        error(schedule(approved, "+999999999-12-31T23:59:59-08:00"), 400);
+        error(send(post(SCHEDULE, approved.id()), Map.of("version", approved.version(),
+                "scheduledAt", future.getEpochSecond())), 400);
+        error(schedule(approved, future.atOffset(ZoneOffset.UTC).toLocalDateTime().toString()), 400);
+        error(schedule(approved, Instant.now().minusSeconds(60).toString()), 400);
+        error(send(post(SCHEDULE, approved.id()), Map.of("version", approved.version(),
+                "scheduledAt", future.toString(), "unexpected", true)), 400);
+        assertThat(detail(approved.id())).isEqualTo(approved);
+    }
+
+    private Task approve(Task draft) throws Exception {
+        Task pending = read(act(draft, "SUBMIT", ""), 200, Task.class);
+        Task review = read(act(pending, "APPROVE", ""), 200, Task.class);
+        return read(act(review, "CONFIRM", ""), 200, Task.class);
+    }
+
+    private ResultActions schedule(Task task, String scheduledAt) throws Exception {
+        return send(post(SCHEDULE, task.id()), Map.of("version", task.version(), "scheduledAt", scheduledAt));
     }
 
     private String csv(Task task, String filter) throws Exception {

@@ -246,6 +246,7 @@ tbody tr:hover .task-title strong { color: var(--accent) }
 .channel-icon.EMAIL { color: #7956cf; background: #f1ecff }
 .channel-icon.RCS { color: #098e86; background: #e3f7f4 }
 .task-time { color: #66748c }
+.task-time time { display: block; margin-top: 4px; color: #147881; font-size: 11px }
 .badge {
   display: inline-flex;
   white-space: nowrap;
@@ -264,6 +265,7 @@ tbody tr:hover .task-title strong { color: var(--accent) }
 .badge.PENDING { color: #ad6d05; background: #fff4dc }
 .badge.REVIEW { color: #7d4ccc; background: #f4edff }
 .badge.APPROVED { color: #296bd3; background: #eaf3ff }
+.badge.SCHEDULED { color: #147881; background: #e2f6f7 }
 .badge.COMPLETED, .badge.DELIVERED { color: #098465; background: #e1f8f0 }
 .badge.REJECTED, .badge.FAILED { color: #c43d52; background: #fff0f2 }
 .badge.CANCELLED, .badge.BLOCKED { color: #7e8396; background: #f4f5f8 }

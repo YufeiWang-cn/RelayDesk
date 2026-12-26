@@ -7,7 +7,9 @@ import io.relaydesk.domain.Task;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
@@ -46,6 +48,48 @@ class FileRecoveryTest {
             ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
             var groups = new GroupStore(JdbcClient.create(new SingleConnectionDataSource(db, true)));
             assertThat(groups.list()).containsExactly(group);
+        }
+    }
+
+    @Test
+    void dueTimesPersistAndCancelledTasksNeverReturnToTheQueue(@TempDir Path temp) throws Exception {
+        String url = databaseUrl(temp);
+        Instant due = Instant.parse("2028-01-03T08:30:45.123456789Z");
+        try (Connection db = DriverManager.getConnection(url)) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            TaskStore store = store(db);
+            for (String id : List.of("pending", "cancelled", "withdrawn")) {
+                Task task = Task.create(id, "排期测试", TemplateCatalog.require("arrival"),
+                        List.of("demo-007", "demo-010", "demo-013"), due.minusSeconds(30));
+                for (Action step : List.of(Action.SUBMIT, Action.APPROVE, Action.CONFIRM)) {
+                    task = task.apply(step, task.version(), "", due.minusSeconds(10));
+                }
+                store.insert(id, id, task);
+                Task scheduled = store.replace(task.schedule(task.version(), due, due.minusSeconds(5)), task.version());
+                if (!id.equals("pending")) {
+                    Action stop = id.equals("cancelled") ? Action.CANCEL : Action.UNSCHEDULE;
+                    store.replace(scheduled.apply(stop, scheduled.version(), "", due.minusSeconds(1)), scheduled.version());
+                    assertThat(store.replaceIfCurrent(scheduled.dispatchDue(due), scheduled.version())).isFalse();
+                }
+            }
+            assertThat(store.dueIds(due.minusNanos(1))).isEmpty();
+            assertThat(store.dueIds(due)).containsExactly("pending");
+            crash(db);
+        }
+
+        try (Connection db = DriverManager.getConnection(url)) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            TaskStore store = store(db);
+            Instant restoredAt = due.plusSeconds(60);
+            ScheduledDelivery worker = new ScheduledDelivery(store, Clock.fixed(restoredAt, ZoneOffset.UTC));
+            Task delayed = store.get("pending");
+            assertThat(delayed.scheduledAt()).isEqualTo(due);
+            worker.tick();
+            worker.tick();
+            assertThat(store.get("pending")).isEqualTo(delayed.dispatchDue(restoredAt));
+            assertThat(store.dueIds(restoredAt)).isEmpty();
+            assertThat(store.get("cancelled").status()).isEqualTo(io.relaydesk.domain.Status.CANCELLED);
+            assertThat(store.get("withdrawn").status()).isEqualTo(io.relaydesk.domain.Status.APPROVED);
         }
     }
 

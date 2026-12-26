@@ -64,6 +64,19 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 .detail-title { align-items: flex-start }
 .detail-title h2 { font-size: 19px; line-height: 1.45; overflow-wrap: anywhere }
 .detail .task-id { font-size: 12px }
+.schedule-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #eaf9fa;
+  color: #14737b;
+  margin-top: 15px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.schedule-info time { display: inline-block; margin: 2px 0; font-weight: 600 }
+#schedule-at { min-width: 0; max-width: 100%; padding: 7px 10px }
 .task-source {
   display: flex;
   align-items: center;
@@ -129,7 +142,7 @@ form > .rejection-note { margin: 0 0 18px }
   .tabs button { font-size: 13px }
 }
 @media (max-width: 360px) {
-  .panel-foot .edit-task svg { display: none }
+  .panel-foot .edit-task svg, .panel-foot .schedule-btn svg { display: none }
   .panel-foot .btn { padding: 0 9px }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -19,7 +19,8 @@ public record Task(
         List<Receipt> receipts,
         List<Event> events,
         String sourceTaskId,
-        String revisionOf
+        String revisionOf,
+        Instant scheduledAt
 ) {
     public Task {
         if (id == null || id.isBlank() || templateId == null || templateId.isBlank()
@@ -29,6 +30,9 @@ public record Task(
         }
         if (sourceTaskId != null && revisionOf != null) {
             throw new IllegalArgumentException("任务不能同时是重试和修订");
+        }
+        if ((status == Status.SCHEDULED) != (scheduledAt != null)) {
+            throw new IllegalArgumentException("排期与任务状态不一致");
         }
         title = normalizeTitle(title);
         receipts = snapshot(receipts);
@@ -49,7 +53,7 @@ public record Task(
         }
         return new Task(id, title, template.id(), template.channel(), template.content(),
                 Status.DRAFT, 1, now, now, Receipt.prepareAll(recipients),
-                List.of(new Event(Action.CREATE, now, "")), null, null);
+                List.of(new Event(Action.CREATE, now, "")), null, null, null);
     }
 
     public Task edit(long expectedVersion, String newTitle, Template template,
@@ -74,7 +78,7 @@ public record Task(
         Event edit = new Event(Action.EDIT, now, "已修改" + String.join("、", changes));
         return new Task(id, normalized, template.id(), templateChanged ? template.channel() : channel,
                 templateChanged ? template.content() : content, status, version + 1,
-                createdAt, now, nextReceipts, append(edit), null, revisionOf);
+                createdAt, now, nextReceipts, append(edit), null, revisionOf, null);
     }
 
     /** A rejection remains final. Its successor has a separate identity and review history. */
@@ -85,7 +89,7 @@ public record Task(
         }
         List<Receipt> prepared = Receipt.prepareAll(receipts.stream().map(Receipt::recipient).toList());
         return new Task(newId, title, templateId, channel, content, Status.DRAFT, 1, now, now,
-                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿")), null, id);
+                prepared, List.of(new Event(Action.CREATE, now, "根据驳回意见创建修订草稿")), null, id, null);
     }
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
@@ -106,7 +110,7 @@ public record Task(
         int length = Math.min(remaining, title.codePointCount(0, title.length()));
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项")), id, null);
+                now, now, failed, List.of(new Event(Action.CREATE, now, "仅重试原任务的失败项")), id, null, null);
     }
 
     private void requireVersion(long expectedVersion) {
@@ -115,20 +119,43 @@ public record Task(
         }
     }
 
+    public Task schedule(long expectedVersion, Instant due, Instant now) {
+        requireVersion(expectedVersion);
+        if (status != Status.APPROVED) {
+            throw new IllegalStateException("只有已通过复核的待发送任务可以排期");
+        }
+        if (due == null || !due.isAfter(now)) {
+            throw new IllegalArgumentException("请选择未来的发送时间");
+        }
+        Event event = new Event(Action.SCHEDULE, now, due.toString());
+        return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
+                createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due);
+    }
+
+    public Task dispatchDue(Instant now) {
+        if (status != Status.SCHEDULED || now.isBefore(scheduledAt)) {
+            throw new IllegalStateException("任务尚未到达计划发送时间");
+        }
+        return transition(Action.DISPATCH, Status.COMPLETED, "定时投递", now);
+    }
+
     public Task apply(Action action, long version, String note, Instant now) {
         if (action == null) {
             throw new IllegalArgumentException("请选择操作");
         }
         requireVersion(version);
 
-        Status nextStatus = status.after(action);
+        return transition(action, status.after(action), note, now);
+    }
+
+    private Task transition(Action action, Status nextStatus, String note, Instant now) {
         Event event = new Event(action, now, note);
         List<Receipt> nextReceipts = action == Action.DISPATCH
                 ? receipts.stream().map(r -> r.dispatch(sourceTaskId != null)).toList()
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,
-                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf);
+                createdAt, now, nextReceipts, append(event), sourceTaskId, revisionOf, null);
     }
 
     private List<Event> append(Event event) {

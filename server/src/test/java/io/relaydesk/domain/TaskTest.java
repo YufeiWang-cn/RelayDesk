@@ -57,6 +57,8 @@ class TaskTest {
         checkTransitions(pending, Map.of(APPROVE, REVIEW, REJECT, REJECTED, CANCEL, CANCELLED));
         checkTransitions(review, Map.of(CONFIRM, APPROVED, REJECT, REJECTED, CANCEL, CANCELLED));
         checkTransitions(approved, Map.of(DISPATCH, COMPLETED, CANCEL, CANCELLED));
+        checkTransitions(approved.schedule(4, START.plusSeconds(60), START.plusSeconds(4)),
+                Map.of(UNSCHEDULE, APPROVED, CANCEL, CANCELLED));
         checkTransitions(advance(approved, DISPATCH), Map.of());
         checkTransitions(advance(pending, REJECT), Map.of());
         checkTransitions(advance(draft, CANCEL), Map.of());
@@ -65,7 +67,7 @@ class TaskTest {
     private static void checkTransitions(Task before, Map<Action, Status> allowed) {
         for (Action action : Action.values()) {
             String transition = before.status() + " / " + action;
-            if (action == CREATE || action == EDIT) {
+            if (action == CREATE || action == EDIT || action == SCHEDULE) {
                 assertThrows(IllegalArgumentException.class, () -> advance(before, action), transition);
             } else if (!allowed.containsKey(action)) {
                 assertThrows(IllegalStateException.class, () -> advance(before, action), transition);
@@ -148,7 +150,7 @@ class TaskTest {
         var receipts = new ArrayList<>(original.receipts());
         var events = new ArrayList<>(original.events());
         Task restored = new Task(original.id(), original.title(), original.templateId(), original.channel(),
-                original.content(), original.status(), original.version(), START, START, receipts, events, null, null);
+                original.content(), original.status(), original.version(), START, START, receipts, events, null, null, null);
         receipts.clear();
         events.clear();
         assertEquals(original, restored);
@@ -175,6 +177,28 @@ class TaskTest {
         Task retry = done.retryDraft("retry1", done.version(), done.updatedAt().plusSeconds(1));
         assertEquals(done.id(), retry.sourceTaskId());
         assertNull(retry.revisionOf());
+    }
+
+    @Test
+    void onlyTheSchedulerCanDispatchAnActiveScheduleAtOrAfterTheDeadline() {
+        Task approved = advance(advance(advance(draft(), SUBMIT), APPROVE), CONFIRM);
+        Instant now = START.plusSeconds(4);
+        Instant due = now.plusSeconds(15);
+        assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, now, now));
+        assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, null, now));
+        Task scheduled = approved.schedule(4, due, now);
+        assertEquals(approved.receipts(), scheduled.receipts());
+        assertThrows(IllegalStateException.class, () -> scheduled.dispatchDue(due.minusNanos(1)));
+        assertThrows(IllegalStateException.class, () -> scheduled.apply(DISPATCH, 5, null, due));
+        assertThrows(IllegalStateException.class, () -> advance(scheduled, CANCEL).dispatchDue(due));
+        assertThrows(IllegalStateException.class, () -> advance(scheduled, UNSCHEDULE).dispatchDue(due));
+        Task completed = scheduled.dispatchDue(due);
+        assertEquals(COMPLETED, completed.status());
+        assertNull(completed.scheduledAt());
+        assertEquals(advance(approved, DISPATCH).receipts(), completed.receipts());
+        assertEquals(due, completed.updatedAt());
+        assertEquals(due.toString(), completed.events().get(4).note());
+        assertThrows(IllegalStateException.class, () -> completed.dispatchDue(due));
     }
 
     @Test

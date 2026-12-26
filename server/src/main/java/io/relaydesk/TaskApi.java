@@ -4,6 +4,9 @@ import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Task;
 import io.relaydesk.domain.Template;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
@@ -19,8 +22,10 @@ class TaskApi {
     record EditTask(String title, String templateId, List<String> recipients, Long version) {}
     record ChangeTask(Action action, Long version, String note) {}
     record SourceVersion(Long version) {}
+    record ScheduleTask(Long version, String scheduledAt) {}
 
     private static final Pattern KEY = Pattern.compile("[a-zA-Z0-9._-]{1,80}");
+    private static final Instant SCHEDULE_LIMIT = Instant.parse("+10000-01-01T00:00:00Z");
     private final TaskStore store;
     private final Clock clock;
 
@@ -95,6 +100,23 @@ class TaskApi {
 
     private static ResponseEntity<Task> saved(TaskStore.Saved result) {
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.task());
+    }
+
+    @PostMapping("/tasks/{id}/schedule")
+    Task schedule(@PathVariable String id, @RequestBody ScheduleTask request) {
+        requireVersion(request.version());
+        Instant due;
+        try {
+            if (request.scheduledAt() == null) throw new IllegalArgumentException("请选择发送时间");
+            due = OffsetDateTime.parse(request.scheduledAt()).toInstant();
+        } catch (DateTimeParseException e) {
+            throw new IllegalArgumentException("请提供包含时区偏移的 ISO 8601 时间");
+        }
+        if (!due.isBefore(SCHEDULE_LIMIT)) {
+            throw new IllegalArgumentException("计划发送时间的 UTC 年份不能超过 9999");
+        }
+        Task scheduled = store.get(id).schedule(request.version(), due, clock.instant());
+        return store.replace(scheduled, request.version());
     }
 
     @PostMapping("/tasks/{id}/actions")
