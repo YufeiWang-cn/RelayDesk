@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -27,7 +28,8 @@ class TaskStore {
     record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot) {}
     record DueTask(String id, OffsetDateTime due, long seq) {}
     record Backlog(long dueChecks, long oldestDelayMillis) {}
-    record Listing(List<Task> tasks, int isolatedCount) {}
+    record Page(List<Task> tasks, int isolatedCount, Long nextBefore) {}
+    private record IndexedPage(List<IndexedTask> rows, Long nextBefore) {}
 
     private static final String COLUMNS = "task_id, revision, scheduled_at, snapshot";
     private final JdbcClient jdbc;
@@ -44,7 +46,7 @@ class TaskStore {
         return listing().tasks();
     }
 
-    Listing listing() {
+    Page listing() {
         return jdbc.sql("SELECT " + COLUMNS + " FROM message_task ORDER BY seq DESC").query(rs -> {
             var tasks = new ArrayList<Task>();
             int isolated = 0;
@@ -53,8 +55,20 @@ class TaskStore {
                 if (result.error() == null) tasks.add(result.task());
                 else isolated++;
             }
-            return new Listing(List.copyOf(tasks), isolated);
+            return new Page(List.copyOf(tasks), isolated, null);
         });
+    }
+
+    Page page(int limit, Long before) {
+        if (limit < 1 || limit > BATCH_SIZE) throw new IllegalArgumentException("每页任务数须为 1 至 100");
+        if (before != null && before < 1) throw new IllegalArgumentException("分页游标须为正整数");
+        var page = indexedPage(limit, before);
+        var tasks = new ArrayList<Task>(page.rows().size());
+        for (var entry : page.rows()) {
+            var result = isolation.read(entry);
+            if (result.error() == null) tasks.add(result.task());
+        }
+        return new Page(List.copyOf(tasks), page.rows().size() - tasks.size(), page.nextBefore());
     }
 
     boolean sampleExists(String id, String key) {
@@ -143,8 +157,32 @@ class TaskStore {
                 rs.getObject("scheduled_at", OffsetDateTime.class), rs.getString("snapshot"));
     }
 
-    List<IndexedTask> indexedTasks() {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task").query((rs, i) -> indexed(rs)).list();
+    private IndexedPage indexedPage(int limit, Long before) {
+        String query = "SELECT seq, " + COLUMNS + " FROM message_task";
+        if (before != null) query += " WHERE seq < ?";
+        var statement = jdbc.sql(query + " ORDER BY seq DESC LIMIT ?");
+        if (before != null) statement.param(before);
+        return statement.param(limit + 1).query(rs -> {
+            var rows = new ArrayList<IndexedTask>(limit);
+            long last = 0;
+            while (rs.next()) {
+                // Look ahead without reading the extra CLOB. Even an entirely isolated page advances.
+                if (rows.size() == limit) return new IndexedPage(rows, last);
+                rows.add(indexed(rs));
+                last = rs.getLong("seq");
+            }
+            return new IndexedPage(rows, null);
+        });
+    }
+
+    // Close the query before processing each batch so timer repairs can use a separate statement.
+    void forEachIndexedTask(Consumer<IndexedTask> action) {
+        Long before = null;
+        do {
+            var page = indexedPage(BATCH_SIZE, before);
+            page.rows().forEach(action);
+            before = page.nextBefore();
+        } while (before != null);
     }
 
     private List<IndexedTask> indexedTasks(List<String> ids) {

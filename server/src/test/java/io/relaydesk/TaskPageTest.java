@@ -1,0 +1,165 @@
+package io.relaydesk;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.Action;
+import io.relaydesk.domain.Task;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
+import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
+
+import static io.relaydesk.domain.Actor.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+
+class TaskPageTest {
+    private static final int ROWS = 1000;
+    private static final Instant DUE = Instant.parse("2099-01-03T08:30:45Z");
+    private final EmbeddedDatabase db = new EmbeddedDatabaseBuilder().generateUniqueName(true)
+            .setType(EmbeddedDatabaseType.H2).addScript("classpath:schema.sql").build();
+    private final JdbcTemplate sql = new JdbcTemplate(db);
+    private final JdbcClient jdbc = JdbcClient.create(db);
+    private final CountingMapper mapper = new CountingMapper();
+    private final TaskStore store = new TaskStore(jdbc, mapper);
+
+    private static class CountingMapper extends ObjectMapper {
+        int reads;
+
+        CountingMapper() { findAndRegisterModules(); }
+
+        @Override public <T> T readValue(String value, Class<T> type) throws JsonProcessingException {
+            if (Task.class.equals(type)) reads++;
+            return super.readValue(value, type);
+        }
+    }
+
+    @AfterEach
+    void shutdown() {
+        db.shutdown();
+    }
+
+    // Sparse identities expose cursors derived from the page size instead of the last row.
+    private static long seq(int number) {
+        return number * 10L + 7;
+    }
+
+    private void seedRange(int first, int last) {
+        Instant start = DUE.minusSeconds(30);
+        sql.batchUpdate("""
+                INSERT INTO message_task (seq, task_id, request_key, request_body, revision, snapshot)
+                VALUES (?, ?, ?, '{}', ?, ?)
+                """, IntStream.rangeClosed(first, last).boxed().toList(), TaskStore.BATCH_SIZE, (ps, number) -> {
+            String id = "timer-" + number;
+            Task task = Task.create(id, "分页检查", TemplateCatalog.require("arrival"), List.of("demo-007"), start, AUTHOR);
+            // Omit scheduled_at from the insert to exercise startup recovery across batch boundaries.
+            if (number == 1 || number == ROWS / 2 || number >= ROWS) {
+                task = task.apply(Action.SUBMIT, 1, "", start, AUTHOR)
+                        .apply(Action.APPROVE, 2, "", start, REVIEWER)
+                        .apply(Action.CONFIRM, 3, "", start, VERIFIER)
+                        .schedule(4, DUE, start, AUTHOR);
+            }
+            ps.setLong(1, seq(number));
+            ps.setString(2, id);
+            ps.setString(3, id);
+            ps.setLong(4, task.version());
+            ps.setString(5, store.write(task));
+        });
+    }
+
+    @Test
+    void aThousandRowsAreDecodedOnceEachDespiteAnInsertBetweenPages() {
+        seedRange(1, ROWS);
+        Long before = null;
+        var seen = new ArrayList<String>();
+        do {
+            int previous = mapper.reads;
+            var page = store.page(100, before);
+            assertThat(page.tasks()).hasSize(100);
+            assertThat(page.isolatedCount()).isZero();
+            assertThat(mapper.reads - previous).isEqualTo(100);
+            page.tasks().forEach(task -> seen.add(task.id()));
+            if (before == null) seedRange(ROWS + 1, ROWS + 1);
+            before = page.nextBefore();
+            if (seen.size() == ROWS) assertThat(before).isNull();
+            else assertThat(before).isEqualTo(seq(ROWS - seen.size() + 1));
+        } while (before != null);
+
+        assertThat(seen).containsExactlyElementsOf(
+                IntStream.range(0, ROWS).mapToObj(i -> "timer-" + (ROWS - i)).toList());
+        assertThat(mapper.reads).isEqualTo(ROWS);
+        assertThat(store.page(1, null).tasks()).extracting(Task::id).containsExactly("timer-1001");
+    }
+
+    @Test
+    void fullyIsolatedAndPartiallyIsolatedPagesAdvanceByPhysicalRow() {
+        seedRange(1, 6);
+        sql.update("UPDATE message_task SET snapshot = 'null' WHERE seq >= ?", seq(5));
+        sql.update("UPDATE message_task SET revision = revision + 1 WHERE seq = ?", seq(3));
+        var first = store.page(2, null);
+        assertThat(first.tasks()).isEmpty();
+        assertThat(first.isolatedCount()).isEqualTo(2);
+        assertThat(first.nextBefore()).isEqualTo(seq(5));
+        assertThat(mapper.reads).isEqualTo(2);
+
+        var middle = store.page(2, first.nextBefore());
+        assertThat(middle.tasks()).extracting(Task::id).containsExactly("timer-4");
+        assertThat(middle.isolatedCount()).isOne();
+        assertThat(middle.nextBefore()).isEqualTo(seq(3));
+        var last = store.page(2, middle.nextBefore());
+        assertThat(last.tasks()).extracting(Task::id).containsExactly("timer-2", "timer-1");
+        assertThat(last.nextBefore()).isNull();
+        assertThat(mapper.reads).isEqualTo(6);
+        assertThat(store.diagnostics().isolatedCount()).isEqualTo(3);
+        var legacy = store.listing();
+        assertThat(legacy.tasks()).extracting(Task::id).containsExactly("timer-4", "timer-2", "timer-1");
+        assertThat(legacy.isolatedCount()).isEqualTo(3);
+    }
+
+    @Test
+    void startupReadsOneBatchAtATimeAndRestoresTimersBeyondABadRow() {
+        seedRange(1, ROWS);
+        var startup = new TaskStore(jdbc, mapper) {
+            int visited;
+
+            @Override void reconcileDueTime(IndexedTask entry) {
+                if (++visited == 1) {
+                    // The next page must be read after this callback. A new higher key belongs to a later scan.
+                    sql.update("UPDATE message_task SET snapshot = 'null' WHERE seq = ?", seq(ROWS - BATCH_SIZE));
+                    seedRange(ROWS + 1, ROWS + 1);
+                }
+                super.reconcileDueTime(entry);
+            }
+        };
+        var worker = new ScheduledDelivery(startup, Clock.fixed(DUE.minusSeconds(1), ZoneOffset.UTC));
+        worker.run(null);
+        assertThat(startup.visited).isEqualTo(ROWS);
+        assertThat(mapper.reads).isEqualTo(ROWS);
+        assertThat(worker.snapshot().restoreFailures()).isOne();
+        assertThat(startup.dueIds(DUE)).containsExactly("timer-1", "timer-500", "timer-1000");
+    }
+
+    @Test
+    void invalidBoundsAreRejectedAndAnEmptyRangeEndsTheScan() {
+        for (int limit : List.of(-1, 0, 101, Integer.MAX_VALUE)) {
+            assertThatIllegalArgumentException().isThrownBy(() -> store.page(limit, null));
+        }
+        for (long cursor : List.of(0L, -1L, Long.MIN_VALUE)) {
+            assertThatIllegalArgumentException().isThrownBy(() -> store.page(1, cursor));
+        }
+        assertThat(store.page(1, null)).isEqualTo(new TaskStore.Page(List.of(), 0, null));
+        seedRange(1, 1);
+        assertThat(store.page(100, seq(1))).isEqualTo(new TaskStore.Page(List.of(), 0, null));
+        assertThat(mapper.reads).isZero();
+        assertThat(store.page(100, Long.MAX_VALUE).tasks()).extracting(Task::id).containsExactly("timer-1");
+    }
+}

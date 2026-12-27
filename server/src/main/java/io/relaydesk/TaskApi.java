@@ -19,6 +19,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -59,11 +60,33 @@ class TaskApi {
     }
 
     @GetMapping("/tasks")
-    ResponseEntity<List<Task>> tasks() {
-        var result = store.listing();
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .header("X-Relay-Isolated-Count", Integer.toString(result.isolatedCount()))
-                .body(result.tasks());
+    ResponseEntity<List<Task>> tasks(@RequestParam MultiValueMap<String, String> params,
+                                     @RequestHeader HttpHeaders headers) {
+        var size = headers.get("X-Relay-Page-Size");
+        if (size != null && params.containsKey("limit")) {
+            throw new IllegalArgumentException("请只指定一次分页大小");
+        }
+        Long limit = pageNumber(size == null ? params.get("limit") : size);
+        Long before = pageNumber(params.get("before"));
+        if (limit == null && before != null) throw new IllegalArgumentException("使用游标时请指定分页大小");
+        if (limit != null && limit > TaskStore.BATCH_SIZE) throw new IllegalArgumentException("每页最多 100 条任务");
+        var result = limit == null ? store.listing() : store.page(limit.intValue(), before);
+        var response = ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header("X-Relay-Isolated-Count", Integer.toString(result.isolatedCount()));
+        if (result.nextBefore() != null) response.header("X-Relay-Next-Before", result.nextBefore().toString());
+        return response.body(result.tasks());
+    }
+
+    private static Long pageNumber(List<String> values) {
+        if (values == null) return null;
+        if (values.size() != 1 || !values.get(0).matches("[1-9][0-9]{0,18}")) {
+            throw new IllegalArgumentException("分页参数必须是单个正整数");
+        }
+        try {
+            return Long.parseLong(values.get(0));
+        } catch (NumberFormatException overflow) {
+            throw new IllegalArgumentException("分页参数超出范围");
+        }
     }
 
     @GetMapping("/task-diagnostics")

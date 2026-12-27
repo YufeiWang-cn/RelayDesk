@@ -2,6 +2,7 @@ package io.relaydesk;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.ReceiptStatus;
 import io.relaydesk.domain.Task;
 import java.time.DateTimeException;
 import java.util.LinkedHashSet;
@@ -45,7 +46,7 @@ final class SnapshotIsolation {
         Task task;
         try {
             task = json.readValue(row.snapshot(), Task.class);
-            if (task == null) return new Check(null, Code.UNREADABLE_SNAPSHOT);
+            if (task == null || !consistentReceipts(task)) return new Check(null, Code.UNREADABLE_SNAPSHOT);
             // Some invalid calendar values only surface when deriving the next check.
             task.nextCheckAt();
         } catch (JsonProcessingException | DateTimeException | IllegalArgumentException invalid) {
@@ -54,6 +55,21 @@ final class SnapshotIsolation {
         if (!row.id().equals(task.id())) return new Check(null, Code.ID_MISMATCH);
         if (row.revision() != task.version()) return new Check(task, Code.VERSION_MISMATCH);
         return new Check(task, null);
+    }
+
+    // Match the workbench's receipt rules after normalizing legacy terminal snapshots.
+    private static boolean consistentReceipts(Task task) {
+        for (var receipt : task.receipts()) {
+            ReceiptStatus status = receipt.status();
+            if (status == ReceiptStatus.BLOCKED) continue;
+            boolean consistent = switch (task.status()) {
+                case COMPLETED -> status == ReceiptStatus.DELIVERED || status == ReceiptStatus.FAILED;
+                case EXPIRED, CANCELLED, REJECTED -> status == ReceiptStatus.NOT_SENT;
+                default -> status == ReceiptStatus.WAITING;
+            };
+            if (!consistent) return false;
+        }
+        return true;
     }
 
     private synchronized void remember(String id) {

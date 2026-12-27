@@ -108,9 +108,12 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 | 撤销定时与到期投递恰好同时发生 | 按任务版本条件更新，状态、逐条回执和事件在同一行写入。冲突方需读回最新结果 | [调度器](server/src/main/java/io/relaydesk/ScheduledDelivery.java) · [快照存储](server/src/main/java/io/relaydesk/TaskStore.java) |
 | 两个标签页正在处理同一任务 | 同源页面只交换任务编号和版本。接收页向服务核对，编辑中保留输入，旧版保存仍受版本检查保护 | [跨页通知](web/src/taskUpdates.ts) · [双页回归](web/e2e/tabUpdates.spec.ts) |
 | 处理一批任务时服务中断 | 从数据库恢复未完成的检查，按实际时刻核对有效期和延迟上限，已投递任务保留原回执 | [重启验证](server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
+| 一条异常记录会影响哪些任务 | 隔离无法读取或状态矛盾的快照，标出统计缺口。其余任务仍可处理，恢复原记录后再核对排期 | [异常隔离](server/src/main/java/io/relaydesk/SnapshotIsolation.java) · [千条任务分页验证](server/src/test/java/io/relaydesk/TaskPageTest.java) |
 | 重试后如何保留首发结果 | 分析页关联各次回执计算恢复人数，CSV 按单次任务导出 | [统计逻辑](web/src/deliveryReport.ts) · [文件导出](server/src/main/java/io/relaydesk/ReceiptExport.java) |
 
-默认只监听本机回环地址。任务列表一次加载完整快照，适合小规模演示、教学和回归测试。三种渠道共用确定性的模拟规则，未接入运营商或邮件服务。请只使用虚拟内容，保留默认的本机访问范围。
+默认只监听本机回环地址。三种渠道共用确定性的模拟规则，未接入运营商或邮件服务。请只使用虚拟内容，保留默认的本机访问范围。
+
+工作台按创建顺序每批读取最多 100 条记录，全部读完再更新列表和投递分析。服务启动时也分批核对定时任务。浏览器仍保留完整的可用任务集，适合本地演示、教学和回归测试。需要按页取数时可直接使用[游标分页接口](docs/api.md#任务列表分页)。
 
 ## 测试与开发
 

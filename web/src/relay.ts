@@ -120,7 +120,12 @@ export class ApiError extends Error {
   }
 }
 type WriteRequest = { actor: Actor, method?: 'POST' | 'PUT' | 'DELETE', body?: unknown, key?: string, eventConfirmed?: boolean }
-export async function request<T>(path: string, write?: WriteRequest, onHeaders?: (headers: Headers) => void): Promise<T> {
+export async function request<T>(path: string, write?: WriteRequest): Promise<T> {
+  return (await fetchJson<T>(path, write)).data
+}
+
+type JsonResponse<T> = { data: T, headers: Headers }
+async function fetchJson<T>(path: string, write?: WriteRequest, pageSize?: number): Promise<JsonResponse<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
@@ -128,6 +133,7 @@ export async function request<T>(path: string, write?: WriteRequest, onHeaders?:
       method: write ? write.method ?? 'POST' : 'GET',
       headers: {
         Accept: 'application/json',
+        ...(pageSize ? { 'X-Relay-Page-Size': String(pageSize) } : {}),
         ...(write ? { 'X-Relay-Actor': write.actor } : {}),
         ...(write?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(write?.key ? { 'Idempotency-Key': write.key } : {}),
@@ -140,12 +146,47 @@ export async function request<T>(path: string, write?: WriteRequest, onHeaders?:
     const data = await response.json().catch(() => undefined)
     if (!response.ok) throw new ApiError(data?.message || '请求失败（' + response.status + '），请稍后重试。', response.status)
     if (data === undefined) throw new ApiError('未收到有效数据，请检查本地服务。', response.status)
-    onHeaders?.(response.headers)
-    return data as T
+    return { data: data as T, headers: response.headers }
   } catch (err) {
     if (err instanceof ApiError) throw err
     throw new ApiError(controller.signal.aborted ? '请求超时，请刷新核对任务状态。' : '无法连接本地服务，请检查服务状态后重试。', 0)
   } finally {
     clearTimeout(timer)
   }
+}
+
+type TaskPage = { rows: Task[], next: string | null, skipped: number }
+async function taskPage(before: string | null): Promise<TaskPage> {
+  const limit = 100
+  const path = before === null ? 'tasks' : 'tasks?limit=' + limit + '&before=' + before
+  const { data: rows, headers } = await fetchJson<Task[]>(path, undefined, before === null ? limit : undefined)
+  const next = headers.get('X-Relay-Next-Before')
+  const skipped = headers.get('X-Relay-Isolated-Count') ?? '0'
+  if (!Array.isArray(rows) || !/^\d+$/.test(skipped) || !Number.isSafeInteger(Number(skipped))) {
+    throw new Error('任务数据不完整，请重试。')
+  }
+  if (next !== null && (!/^[1-9]\d{0,18}$/.test(next) || (before !== null && BigInt(next) >= BigInt(before)))) {
+    throw new Error('任务列表分页游标无效，请重试。')
+  }
+  return { rows, next, skipped: Number(skipped) }
+}
+
+// Keep the last complete view until every page has arrived, including isolated-only pages.
+export async function readTasks(current: () => boolean) {
+  const tasks: Task[] = []
+  const seen = new Set<string>()
+  let isolated = 0
+  let before: string | null = null
+  do {
+    const page: TaskPage = await taskPage(before)
+    if (!current()) return
+    for (const task of page.rows) {
+      if (!validSnapshot(task) || seen.has(task.id)) throw new Error('任务数据不完整，请重试。')
+      seen.add(task.id)
+      tasks.push(task)
+    }
+    isolated += page.skipped
+    before = page.next
+  } while (before !== null)
+  return { tasks, isolated }
 }

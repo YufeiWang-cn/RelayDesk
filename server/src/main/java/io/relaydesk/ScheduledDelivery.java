@@ -31,14 +31,14 @@ class ScheduledDelivery implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        for (TaskStore.IndexedTask entry : store.indexedTasks()) {
+        store.forEachIndexedTask(entry -> {
             try {
                 store.reconcileDueTime(entry);
             } catch (RuntimeException failure) {
                 stats.restoreFailed();
                 log.warn("Cannot restore task timer for {} ({})", entry.id(), failure.getClass().getSimpleName());
             }
-        }
+        });
     }
 
     @Scheduled(fixedDelay = 2000)

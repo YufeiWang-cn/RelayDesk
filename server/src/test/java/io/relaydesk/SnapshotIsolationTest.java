@@ -81,6 +81,22 @@ class SnapshotIsolationTest {
     }
 
     @Test
+    void aCompletedTaskWithWaitingReceiptsCannotBlockItsPageOrExportAnInvalidCsv() throws Exception {
+        String original = snapshot("RD-1006");
+        String damaged = original.replace("\"FAILED\"", "\"WAITING\"");
+        assertThat(damaged).isNotEqualTo(original);
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = 'RD-1006'").param(damaged).update();
+        mvc.perform(get("/api/tasks").param("limit", "3")).andExpect(status().isOk())
+                .andExpect(header().string(COUNT, "1")).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value("RD-1008")).andExpect(jsonPath("$[1].id").value("RD-1007"));
+        mvc.perform(get("/api/tasks/RD-1006/receipts.csv")).andExpect(status().isConflict());
+        assertThat(snapshot("RD-1006")).isEqualTo(damaged);
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = 'RD-1006'").param(original).update();
+        mvc.perform(get("/api/tasks").param("limit", "3")).andExpect(header().string(COUNT, "0"))
+                .andExpect(jsonPath("$[2].id").value("RD-1006"));
+    }
+
+    @Test
     void indexMismatchesCannotRedirectWritesLeakCsvOrReplayAnotherTask() throws Exception {
         var creation = new TaskApi.CreateTask("模拟草稿", "arrival", List.of("demo-007"), null);
         Task draft = Task.create("draft", creation.title(), TemplateCatalog.require("arrival"),

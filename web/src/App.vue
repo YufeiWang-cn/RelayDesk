@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowRight, ChartColumn, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleHelp, ClipboardCheck,
   FileText, Inbox, Layers, ListChecks, Menu, Plus, RefreshCw, Search, Send, ShieldCheck, X,
@@ -16,7 +16,7 @@ import { useTaskUpdates } from './taskUpdates'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
-import { channelIds, channels, localTime, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
+import { channelIds, channels, localTime, readTasks, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
 
 const pages = {
   tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
@@ -25,7 +25,8 @@ const pages = {
 }
 type Page = keyof typeof pages
 type Filter = Stage | 'ALL' | 'AUDIT'
-const tasks = ref<Task[]>([])
+// Snapshots are replaced as a unit. Avoid deeply observing historical events and receipts.
+const tasks = shallowRef<Task[]>([])
 const isolation = ref({ count: 0, read: 0 })
 const actor = ref<Actor>('AUTHOR')
 // The write may have succeeded. Closing a dialog must not unlock an unverified snapshot.
@@ -89,16 +90,12 @@ async function load(edit?: Task) {
   loading.value = true
   error.value = ''
   try {
-    let isolated = 0
-    const [ts, tm] = await Promise.all([
-      request<Task[]>('tasks', undefined, headers => {
-        isolated = Number(headers.get('X-Relay-Isolated-Count') ?? 0)
-      }),
+    const [listing, tm] = await Promise.all([
+      readTasks(() => id === reloadId && loading.value),
       request<Template[]>('templates'),
     ])
-    if (id !== reloadId) return
-    if (!Array.isArray(ts) || !ts.every(task => validSnapshot(task))) throw new Error('任务数据不完整，请重试。')
-    isolation.value = { count: isolated, read: id }
+    if (id !== reloadId || !listing) return
+    const { tasks: ts, isolated } = listing
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
@@ -108,6 +105,7 @@ async function load(edit?: Task) {
       if (prior && task.version > prior.version) updates.publish(task)
       else updates.acknowledge(task)
     }
+    isolation.value = { count: isolated, read: id }
     tasks.value = ts
     if (edit) unverified.value.delete(edit.id)
     else unverified.value.clear()
@@ -158,12 +156,17 @@ function save(task: Task, created = false) {
   loading.value = false
   const idx = tasks.value.findIndex(t => t.id === task.id)
   if (idx === -1 || task.version > tasks.value[idx].version) updates.publish(task)
-  if (idx !== -1) tasks.value[idx] = task
-  else tasks.value.unshift(task)
+  replaceSnapshot(idx, task)
   if (created) {
     navigate('tasks')
     openTask(task.id)
   }
+}
+function replaceSnapshot(index: number, task: Task) {
+  const next = tasks.value.slice()
+  if (index < 0) next.unshift(task)
+  else next[index] = task
+  tasks.value = next
 }
 const detailPanel = ref<InstanceType<typeof TaskDetails>>()
 const nextCheck = new WeakMap<Task, number>()
@@ -195,7 +198,7 @@ async function checkDueTasks() {
         const index = tasks.value.indexOf(task)
         if (generation !== reloadId || index < 0 || !canCheck(task)) return
         if (validSnapshot(fresh, task) && fresh.version > task.version) {
-          tasks.value[index] = fresh
+          replaceSnapshot(index, fresh)
           unverified.value.delete(task.id)
           updates.acknowledge(fresh)
         }

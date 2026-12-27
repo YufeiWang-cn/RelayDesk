@@ -1,6 +1,6 @@
 # 回归验证手册
 
-[选择测试](#选择测试) · [草稿与分组](#草稿与分组) · [审核与修订](#审核与修订) · [排期与恢复](#排期与恢复) · [重试与回执](#重试与回执)
+[选择测试](#选择测试) · [草稿与分组](#草稿与分组) · [审核与修订](#审核与修订) · [列表分页与批量读取](#列表分页与批量读取) · [排期与恢复](#排期与恢复) · [重试与回执](#重试与回执)
 
 ## 选择测试
 
@@ -43,6 +43,22 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | 连点、重复触摸或按住回车 | 下一步仍须单独确认，初审不会连带完成复核或发送。 | [输入操作](../web/e2e/review.spec.ts) |
 | 只改 `RD-1002` 修订稿的标题 | 沿用调研模板且未补日期时，送审返回 `409`。补齐日期后新稿使用 V2，原件保留 V1 正文和驳回意见。 | [日期模板](../server/src/test/java/io/relaydesk/DateTemplateApiTest.java) · [修订示例](api.md#7-根据驳回意见创建修订版) |
 | 新旧名单人数相同但成员或顺序变化 | 两级审核都可查看新增、移除的完整编号和共同成员的顺序变化。 | [修订对比](../web/e2e/variables.spec.ts) |
+
+## 列表分页与批量读取
+
+以下用例使用独立的内存数据库和模拟任务。批量读取按实际解析的快照数量断言，运行耗时随设备变化。
+
+```sh
+mvn -f server/pom.xml "-Dtest=TaskPageTest,TaskPageApiTest,SnapshotIsolationTest" test
+npm --prefix web run test:e2e -- pagination.spec.ts isolation.spec.ts
+```
+
+| 场景 | 预期结果 | 验证入口 |
+| --- | --- | --- |
+| 1,000 条创建序号不连续的任务，读取中再插入一条 | 每批 100 条，原有任务各解析一次，无遗漏、无重复。重新读取首页可见新任务。 | [H2 分页与启动恢复](../server/src/test/java/io/relaydesk/TaskPageTest.java) |
+| 已完成任务中仍有等待投递的回执 | 只隔离异常任务，拒绝导出矛盾的回执，可信快照恢复后可重新读到该任务。 | [快照隔离与复查](../server/src/test/java/io/relaydesk/SnapshotIsolationTest.java) |
+| 整页隔离、尾页不足一批、无效或重复参数 | 空页仍可继续，末页无游标，非法请求返回 400。无分页参数时保持完整数组。 | [列表接口](../server/src/test/java/io/relaydesk/TaskPageApiTest.java) |
+| 后页失败、游标重复或编号重复 | 页面保留旧列表与隔离提示，停止续页并提供重试。 | [工作台分页](../web/e2e/pagination.spec.ts) |
 
 ## 排期与恢复
 
