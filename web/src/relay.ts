@@ -119,7 +119,7 @@ export class ApiError extends Error {
     return this.status === 0 || this.status === 408 || this.status >= 500 || (this.status >= 200 && this.status < 300)
   }
 }
-type WriteRequest = { actor: Actor, method?: 'POST' | 'PUT' | 'DELETE', body?: unknown, key?: string }
+type WriteRequest = { actor: Actor, method?: 'POST' | 'PUT' | 'DELETE', body?: unknown, key?: string, eventConfirmed?: boolean }
 export async function request<T>(path: string, write?: WriteRequest, onHeaders?: (headers: Headers) => void): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
@@ -131,6 +131,7 @@ export async function request<T>(path: string, write?: WriteRequest, onHeaders?:
         ...(write ? { 'X-Relay-Actor': write.actor } : {}),
         ...(write?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(write?.key ? { 'Idempotency-Key': write.key } : {}),
+        ...(write?.eventConfirmed ? { 'X-Relay-Event-Confirmed': 'true' } : {}),
       },
       body: write?.body === undefined ? undefined : JSON.stringify(write.body),
       signal: controller.signal,

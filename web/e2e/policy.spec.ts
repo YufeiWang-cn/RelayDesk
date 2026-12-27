@@ -118,6 +118,7 @@ test('withdrawal closes one millisecond after the inclusive delay limit and expi
   await button(page, '返回').click()
   await expect(page.locator('.policy-notice')).toContainText('已超过最大延迟')
   await expect(button(page, '撤销定时')).toHaveCount(0)
+  await expect(button(page, '取消任务')).toHaveCount(0)
 
   server.task = transition(scheduled, 'EXPIRED', 'EXPIRE', '2099-12-30T12:05:00.001Z')
   await page.clock.runFor(3000)

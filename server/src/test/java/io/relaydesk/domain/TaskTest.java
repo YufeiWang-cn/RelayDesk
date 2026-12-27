@@ -239,6 +239,7 @@ class TaskTest {
         Instant nextDay = START.plusSeconds(86400);
         Task retry = sent.retryDraft("retry1", sent.version(), nextDay.minusSeconds(1), AUTHOR);
         assertThrows(IllegalStateException.class, () -> retry.apply(SUBMIT, 1, "", nextDay, AUTHOR));
+        assertEquals(CANCELLED, retry.apply(CANCEL, 1, "", nextDay, AUTHOR).status());
         assertThrows(IllegalStateException.class, () -> sent.retryDraft("retry2", sent.version(), nextDay, AUTHOR));
         assertEquals(COMPLETED, sent.status());
         assertEquals(DRAFT, retry.status());
@@ -290,8 +291,15 @@ class TaskTest {
         assertThrows(IllegalStateException.class, () -> completed.dispatchDue(due));
     }
 
+    private static void assertAwaitingScheduler(Task task, Action action, Actor actor, Instant now) {
+        var conflict = assertThrows(IllegalStateException.class,
+                () -> task.apply(action, task.version(), "核对名单", now, actor),
+                task.status() + " / " + action + " / " + actor);
+        assertTrue(conflict.getMessage().contains("请核对系统处理结果"), conflict.getMessage());
+    }
+
     @Test
-    void maximumDelayIsInclusiveAndWithdrawalCannotBypassTheLatePolicy() {
+    void maximumDelayIsInclusiveAndNeitherWithdrawalNorCancellationCanBypassTheLatePolicy() {
         for (Template template : List.of(ARRIVAL, WEEKLY)) {
             Task scheduled = scheduled(template);
             Instant lastAllowed = scheduled.scheduledAt().plusSeconds(template == ARRIVAL ? 300 : 7200);
@@ -299,8 +307,12 @@ class TaskTest {
             assertEquals(COMPLETED, onTime.status());
             assertEquals(DISPATCH, onTime.events().get(5).action());
             assertEquals(SYSTEM, onTime.events().get(5).actor());
+            assertEquals(APPROVED, scheduled.apply(UNSCHEDULE, 5, "", lastAllowed, AUTHOR).status());
+            assertEquals(CANCELLED, scheduled.apply(CANCEL, 5, "", lastAllowed, ADMIN).status());
             Instant late = lastAllowed.plusNanos(1);
-            assertThrows(IllegalStateException.class, () -> scheduled.apply(UNSCHEDULE, 5, "", late, AUTHOR));
+            assertAwaitingScheduler(scheduled, UNSCHEDULE, AUTHOR, late);
+            assertAwaitingScheduler(scheduled, CANCEL, AUTHOR, late);
+            assertAwaitingScheduler(scheduled, CANCEL, ADMIN, late);
             Task stopped = scheduled.dispatchDue(late);
             assertEquals(template == ARRIVAL ? EXPIRED : ON_HOLD, stopped.status());
             assertEquals(template == ARRIVAL ? EXPIRE : HOLD, stopped.events().get(5).action());
@@ -345,6 +357,13 @@ class TaskTest {
             assertEquals(EXPIRED, scheduled.dispatchDue(midnight).status());
             assertThrows(IllegalArgumentException.class, () -> approved.schedule(4, midnight, lastValid, AUTHOR));
             assertThrows(IllegalStateException.class, () -> draft.apply(SUBMIT, 1, "", midnight, AUTHOR));
+            assertEquals(CANCELLED, draft.apply(CANCEL, 1, "", midnight, AUTHOR).status());
+            for (Task stage : List.of(pending, review)) {
+                Actor reviewer = actorFor(stage, REJECT);
+                assertEquals(REJECTED, stage.apply(REJECT, stage.version(), "核对名单", lastValid, reviewer).status());
+                assertAwaitingScheduler(stage, REJECT, reviewer, midnight);
+                assertAwaitingScheduler(stage, REJECT, ADMIN, midnight);
+            }
             assertThrows(IllegalStateException.class, () -> pending.apply(APPROVE, 2, "", midnight, REVIEWER));
             assertThrows(IllegalStateException.class, () -> review.apply(CONFIRM, 3, "", midnight, VERIFIER));
             assertThrows(IllegalStateException.class, () -> approved.apply(DISPATCH, 4, "", midnight, AUTHOR));
@@ -356,11 +375,14 @@ class TaskTest {
                 Task overdue = approved.schedule(4, START.plusSeconds(60), START.plusSeconds(4), AUTHOR);
                 Task held = overdue.dispatchDue(lastValid);
                 assertEquals(ON_HOLD, held.status());
+                assertEquals(CANCELLED, held.apply(CANCEL, held.version(), "", lastValid, AUTHOR).status());
                 assertThrows(IllegalStateException.class, () -> held.apply(RELEASE, held.version(), "", midnight, AUTHOR));
                 expirable.add(held);
                 expirable.add(overdue);
             }
             for (Task active : expirable) {
+                assertAwaitingScheduler(active, CANCEL, AUTHOR, midnight);
+                assertAwaitingScheduler(active, CANCEL, ADMIN, midnight);
                 Task expired = active.processDue(midnight);
                 assertEquals(EXPIRED, expired.status(), active.status().name());
                 assertNull(expired.scheduledAt());

@@ -297,14 +297,16 @@ public record Task(
             }
             default -> requireOwner(actor);
         }
-        if (action == Action.SUBMIT && revisionOf != null && templateId.equals("survey")
-                && !variables.containsKey(Template.DEADLINE.key())) {
-            throw new IllegalStateException("请先编辑修订草稿，补充调研截止日期");
+        if (action == Action.SUBMIT) {
+            if (revisionOf != null && templateId.equals("survey") && !variables.containsKey(Template.DEADLINE.key())) {
+                throw new IllegalStateException("请先编辑修订草稿，补充调研截止日期");
+            }
+            requireCurrentDate(now, "模板日期已过，无法提交初审");
+        } else if (status != Status.DRAFT) {
+            // Drafts have no scheduled expiry. Once submitted, only the worker may record a due expiry.
+            requireCurrentDate(now, "模板日期已过，请核对系统处理结果");
         }
-        if (action != Action.CANCEL && action != Action.REJECT) {
-            requireCurrentDate(now, "模板日期已过，无法继续审核或投递");
-        }
-        if (action == Action.UNSCHEDULE && deliveryPolicy.overdue(scheduledAt, now)) {
+        if (status == Status.SCHEDULED && deliveryPolicy.overdue(scheduledAt, now)) {
             throw new IllegalStateException("已超过允许延迟，请核对系统处理结果");
         }
         return transition(action, next, note, now, actor);

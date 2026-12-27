@@ -46,6 +46,8 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 
 ## 排期与恢复
 
+对无日期的旧活动确认，验证未确认时无法新建重试、重新申请、排期或手动发送。变更发送时间后页面清除勾选。见[接口校验](../server/src/test/java/io/relaydesk/LegacyEventApiTest.java)和[排期确认](../web/e2e/legacyEvent.spec.ts)。
+
 隔离测试覆盖单条损坏记录、内置样例启动和到期索引恢复。页面显示隔离数量与原因，正常任务仍可查看。修复后重新检查，异常提示随成功的读取结果更新。见[隔离提示回归](../web/e2e/isolation.spec.ts)。
 
 | 场景 | 预期结果 | 验证入口 |

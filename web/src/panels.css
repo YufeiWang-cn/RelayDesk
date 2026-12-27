@@ -192,6 +192,9 @@ form > .rejection-note { margin: 0 0 18px }
 .receipt { padding: 11px 5px; border-bottom: 1px solid #eef0f6 }
 .receipt code { color: #42516a; font-size: 13px }
 .confirm { flex-basis: 100% }
+.panel label.event-check { margin: 12px 0 0; justify-content: flex-start; font-size: 13px; cursor: pointer }
+.panel label.event-check input { width: 17px; height: 17px; accent-color: var(--accent) }
+.preview p.undated-event { color: #88551f; background: #fff6e8; border-radius: 6px; padding: 8px; font-size: 13px }
 .confirm .submit-list { margin-top: 8px; max-height: min(96px, 14dvh); overflow-y: auto; overflow-wrap: anywhere; color: var(--sub); font-size: 13px }
 .confirm textarea { max-height: 23dvh }
 .rules h3 { font-size: 15px; margin-bottom: 7px }

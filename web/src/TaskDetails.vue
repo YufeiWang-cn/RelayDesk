@@ -46,6 +46,13 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', syncClock)
 })
 const pastDate = computed(() => now.value >= expires.value)
+const undatedEvent = computed(() => props.task.templateId === 'event' &&
+  props.task.templateVersion === 1 && !props.task.variables?.eventDate)
+const eventConfirmed = ref(false)
+const needsEventCheck = computed(() => undatedEvent.value &&
+  (confirm.value === 'RETRY_DRAFT' || (!!props.task.sourceTaskId &&
+    ['REAPPLY', 'DISPATCH', 'SCHEDULE'].includes(confirm.value ?? ''))))
+const missingEventCheck = computed(() => needsEventCheck.value && !eventConfirmed.value)
 const tooLate = computed(() => props.task.status === 'SCHEDULED' && now.value > delayEnds.value)
 const policyNotice = computed(() => {
   const status = props.task.status
@@ -54,7 +61,7 @@ const policyNotice = computed(() => {
     return '正文有效期已过，已停止后续投递操作。请核对系统处理结果。'
   }
   if (status === 'ON_HOLD') return '投递超时，待人工确认。原排期已清除，恢复待发送后也不会自动投递。'
-  if (tooLate.value) return '已超过最大延迟，无法撤销定时。请核对系统处理结果。'
+  if (tooLate.value) return '已超过最大延迟，无法取消或撤销定时。请核对系统处理结果。'
   return ''
 })
 const previousAttempt = computed(() => props.attempts.find(t => isSuccessor(t, props.task)))
@@ -63,7 +70,8 @@ const reapplyCandidate = computed(() => canRequestAgain(props.task, props.attemp
 const canReapply = computed(() => reapplyCandidate.value && !(props.task.sourceTaskId && pastDate.value))
 function allowed(action: Operation) {
   if (pastDate.value && ['SUBMIT', 'APPROVE', 'CONFIRM', 'RELEASE', 'DISPATCH', 'SCHEDULE', 'UNSCHEDULE'].includes(action)) return false
-  if (action === 'UNSCHEDULE' && tooLate.value) return false
+  if (tooLate.value && (action === 'UNSCHEDULE' || action === 'CANCEL')) return false
+  if (pastDate.value && props.task.status !== 'DRAFT' && (action === 'CANCEL' || action === 'REJECT')) return false
   if (action === 'SUBMIT' && missingDeadline.value) return false
   if (action === 'REAPPLY' && !canReapply.value) return false
   return action === 'CANCEL' ? access.value.canCancel : access.value.canAct
@@ -106,6 +114,7 @@ watch(scheduleChoices, choices => {
   scheduleOffset.value = choice?.offset ?? ''
 }, { flush: 'sync' })
 const scheduleIso = computed(() => scheduleChoices.value.find(c => c.offset === scheduleOffset.value)?.iso ?? '')
+watch(scheduleIso, () => { eventConfirmed.value = false }, { flush: 'sync' })
 const invalidLocalTime = computed(() => !!scheduleInput.value && !scheduleChoices.value.length)
 const scheduleExpired = computed(() => !!scheduleIso.value && Date.parse(scheduleIso.value) >= expires.value)
 const lastSchedule = computed(() => Number.isFinite(expires.value)
@@ -174,6 +183,7 @@ function promptFor(action: Operation) {
     scheduleOffset.value = utcOffset(suggested)
   }
   confirm.value = action
+  eventConfirmed.value = false
   // Start at the input or Back, never the action that commits a decision.
   nextTick(() => confirmation.value?.querySelector<HTMLElement>('input, textarea, button')?.focus())
 }
@@ -202,7 +212,8 @@ async function reconcile(automatic: boolean) {
 }
 async function run(action: Operation) {
   syncClock()
-  if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
+  if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action || missingEventCheck.value) return
+  const checkedEvent = needsEventCheck.value && eventConfirmed.value
   error.value = ''
   success.value = undefined
   if (action === 'REJECT' && !hasVisibleText(note.value)) { error.value = '请填写可见的驳回意见。'; return }
@@ -218,7 +229,7 @@ async function run(action: Operation) {
     const version = props.task.version
     if (action === 'REAPPLY') {
       const successor = await request<Task>(path + '/reapply', {
-        actor: actor.value, body: { version, generation: generation(props.task) },
+        actor: actor.value, eventConfirmed: checkedEvent, body: { version, generation: generation(props.task) },
       })
       if (!validSnapshot(successor) || !isSuccessor(props.task, successor)) throw new ApiError('重新申请结果待核对。', 0)
       emit('created', successor)
@@ -227,7 +238,9 @@ async function run(action: Operation) {
     if (action === 'RETRY_DRAFT' || action === 'REVISION') {
       const revision = action === 'REVISION'
       if (!(revision ? canRevise.value : canRetry.value)) return
-      const draft = await request<Task>(path + (revision ? '/revision' : '/retry-draft'), { actor: actor.value, body: { version } })
+      const draft = await request<Task>(path + (revision ? '/revision' : '/retry-draft'), {
+        actor: actor.value, eventConfirmed: checkedEvent, body: { version },
+      })
       if (!validSnapshot(draft) || (revision ? draft.revisionOf : draft.sourceTaskId) !== props.task.id) {
         throw new ApiError('关联任务待核对。', 0)
       }
@@ -235,9 +248,9 @@ async function run(action: Operation) {
       return
     }
     const task = action === 'SCHEDULE'
-      ? await request<Task>(path + '/schedule', { actor: actor.value, body: { version, scheduledAt: scheduleIso.value } })
+      ? await request<Task>(path + '/schedule', { actor: actor.value, eventConfirmed: checkedEvent, body: { version, scheduledAt: scheduleIso.value } })
       : await request<Task>(path + '/actions', {
-          actor: actor.value, body: { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) },
+          actor: actor.value, eventConfirmed: checkedEvent, body: { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) },
         })
     if (!validSnapshot(task, props.task) || task.version <= version) throw new ApiError('任务响应异常', 0)
     showSuccess(task, action === 'RELEASE' && task.status === 'APPROVED'
@@ -348,6 +361,7 @@ async function run(action: Operation) {
           <span class="template-version">V{{ task.templateVersion ?? 1 }}</span>
         </div>
         <p>{{ task.content }}</p>
+        <p v-if="undatedEvent" class="undated-event">旧版活动没有记录活动日期，系统无法判断活动是否结束。重试前请人工核对。</p>
         <div class="delivery-policy">
           <span>定时投递 · {{ policySummary(task) }}</span>
           <span v-if="contentDate(task)" class="valid-until">正文有效至 {{ contentDate(task) }} 23:59:59 UTC</span>
@@ -460,30 +474,34 @@ async function run(action: Operation) {
             </div>
           </template>
           <p v-else>确认取消该任务？已取消的任务无法再次提交。</p>
+          <label v-if="needsEventCheck" class="event-check">
+            <input type="checkbox" v-model="eventConfirmed" :disabled="busy"/>
+            {{ confirm === 'SCHEDULE' ? '已核对活动在计划发送时仍有效' : '已核对活动仍有效' }}
+          </label>
         </div>
         <button class="btn" :disabled="busy" @click="goBack">返回</button>
-        <button v-if="confirm === 'RETRY_DRAFT'" class="btn primary" :disabled="busy || loading || !canRetry" @click="run('RETRY_DRAFT')">
+        <button v-if="confirm === 'RETRY_DRAFT'" class="btn primary" :disabled="busy || loading || !canRetry || missingEventCheck" @click="run('RETRY_DRAFT')">
           <RefreshCw v-if="busy" class="spin"/>创建重试草稿
         </button>
         <button v-else-if="confirm === 'REVISION'" class="btn primary" :disabled="busy || loading || !canRevise" @click="run('REVISION')">
           <RefreshCw v-if="busy" class="spin"/>创建修订草稿
         </button>
-        <button v-else-if="confirm === 'REAPPLY'" class="btn primary" :disabled="busy || loading || !canReapply" @click="run('REAPPLY')">
+        <button v-else-if="confirm === 'REAPPLY'" class="btn primary" :disabled="busy || loading || !canReapply || missingEventCheck" @click="run('REAPPLY')">
           <RefreshCw v-if="busy" class="spin"/>确认重新申请
         </button>
         <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'"
-          :disabled="busy || loading || !allowed(confirm) || (confirm === 'SCHEDULE' && (scheduleExpired || invalidLocalTime))" @click="run(confirm)">
+          :disabled="busy || loading || !allowed(confirm) || missingEventCheck || (confirm === 'SCHEDULE' && (scheduleExpired || invalidLocalTime))" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
         </button>
       </div>
       <!-- Reserve the original hit area while the decision is pending, including on touch screens. -->
       <fieldset class="task-actions" :disabled="!!confirm || unverified" @keydown="preventHeldKey">
         <template v-if="primary && !stale">
-          <button v-if="access.canCancel" class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
+          <button v-if="allowed('CANCEL')" class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
           <button v-if="canEditDraft(task, actor)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">
             <Pencil/>编辑草稿
           </button>
-          <button v-if="canReject && access.canAct" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
+          <button v-if="canReject && allowed('REJECT')" class="btn danger-outline" :disabled="busy || loading" @click="promptFor('REJECT')">驳回</button>
           <button v-if="task.status === 'APPROVED' && allowed('SCHEDULE')" class="btn schedule-btn" :disabled="busy || loading" @click="promptFor('SCHEDULE')">
             <Clock/>定时发送
           </button>
