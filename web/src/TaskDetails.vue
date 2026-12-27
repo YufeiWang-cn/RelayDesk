@@ -389,20 +389,23 @@ async function run(action: Operation) {
         </li>
       </ol>
       <RevisionComparison v-else-if="tab === 'comparison' && previousVersion" :before="previousVersion" :after="task" :templates="templates"/>
-      <section v-else class="receipts">
-        <div class="receipt-filters">
+      <section class="receipts">
+        <div v-if="tab === 'receipts'" class="receipt-filters">
           <button :class="{ sel: filter === 'ALL' }" @click="filter = 'ALL'">全部 {{ task.receipts.length }}</button>
           <button v-for="(label, name) in receiptFilters" :key="name" :class="{ sel: filter === name }" @click="filter = name">
             {{ label }} {{ task.receipts.filter(r => r.status === name).length }}
           </button>
         </div>
-        <ReceiptExport v-if="task.status === 'COMPLETED' || task.status === 'EXPIRED'" :task-id="task.id"
+        <ReceiptExport v-if="task.status === 'COMPLETED' || task.status === 'EXPIRED'"
+          :key="task.id" :task-id="task.id" :visible="tab === 'receipts'"
           :expired="task.status === 'EXPIRED'" :status="filter" :count="receipts.length" :loading="loading || busy"/>
-        <p v-if="!receipts.length" class="hint">当前没有此类回执。</p>
-        <div class="receipt" v-for="r in receipts" :key="r.recipient">
-          <code>{{ r.recipient }}</code>
-          <span :class="['badge',r.status]">{{ receiptLabels[r.status] }}</span>
-        </div>
+        <template v-if="tab === 'receipts'">
+          <p v-if="!receipts.length" class="hint">当前没有此类回执。</p>
+          <div class="receipt" v-for="r in receipts" :key="r.recipient">
+            <code>{{ r.recipient }}</code>
+            <span :class="['badge',r.status]">{{ receiptLabels[r.status] }}</span>
+          </div>
+        </template>
       </section>
     </div>
     <template #footer>

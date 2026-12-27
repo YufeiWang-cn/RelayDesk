@@ -18,7 +18,7 @@ const expiredGroups = computed(() => [
 ])
 const scope = computed(() => selected.value === 'ALL' ? '全部通道' : channels[selected.value].name)
 function rate(count: number, attempted: number) {
-  return attempted ? (100 * count / attempted).toFixed(1) + '%' : '—'
+  return attempted ? (Math.round(1000 * count / attempted) / 10).toFixed(1) + '%' : '—'
 }
 function share(count: number, attempted: number) {
   return (attempted ? 100 * count / attempted : 0) + '%'

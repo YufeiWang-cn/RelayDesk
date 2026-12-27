@@ -4,7 +4,7 @@ import { CircleAlert, Download, RefreshCw } from '@lucide/vue'
 import { receiptLabels, type ReceiptStatus } from './relay'
 
 const props = defineProps<{
-  taskId: string, expired: boolean, status: ReceiptStatus | 'ALL', count: number, loading: boolean
+  taskId: string, expired: boolean, visible: boolean, status: ReceiptStatus | 'ALL', count: number, loading: boolean
 }>()
 const range = computed(() => (props.status === 'ALL' ? '全部回执' : receiptLabels[props.status]) + ' · ' + props.count + ' 行')
 const pending = ref('')
@@ -72,15 +72,16 @@ async function download() {
 </script>
 
 <template>
-  <div class="receipt-export">
+  <div v-if="visible" class="receipt-export">
     <span aria-live="polite">{{ pending ? '正在导出 ' + pending : range }}</span>
     <button class="btn" :disabled="disabled" @click="download">
       <RefreshCw v-if="pending" class="spin"/><Download v-else/>导出 CSV
     </button>
     <small v-if="expired" class="expiry-time-note">过期记录时间为系统处理时间（UTC）。</small>
   </div>
+  <p v-else-if="pending" class="hint" role="status">正在导出 {{ pending }}</p>
   <div v-if="error" class="notice error" role="alert">
-    <CircleAlert/>{{ error }} 可重新点击「导出 CSV」。
+    <CircleAlert/>{{ error }} {{ visible ? '可重新点击「导出 CSV」。' : '请返回「收件人与回执」重试。' }}
   </div>
 </template>
 

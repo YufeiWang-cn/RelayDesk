@@ -82,6 +82,15 @@ async function metrics(page: Page, values: Record<string, number | string>) {
   }
 }
 
+test('delivery rates round a half tenth upward for 1997 deliveries out of 2000 attempts', async ({ page }) => {
+  const tasks = Array.from({ length: 20 }, (_, i) => snapshot('RD-' + (9000 + i), 'COMPLETED',
+    Array.from({ length: 100 }, (_, j) =>
+      receipt(String(200 + j), i === 0 && j < 3 ? 'FAILED' : 'DELIVERED'))))
+  await load(page, tasks)
+  await button(page, '投递分析').click()
+  await metrics(page, { attempted: 2000, delivered: 1997, firstRate: '99.9%', rate: '99.9%' })
+})
+
 test('revisions count as first sends and expired deliveries have their own channel totals and detail links', async ({ page }) => {
   await load(page, [expiredInitial, rejected, revision, second, third, firstRetry, expiredRetry, thirdRetry,
     expiredSurvey, held, cancelled])

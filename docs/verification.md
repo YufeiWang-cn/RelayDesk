@@ -76,4 +76,6 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | 并发重新申请或响应丢失 | 同一来源、类型和代次只生成一份草稿。重放返回直接下一次申请的最新快照。 | [申请历史与丢包](../web/e2e/reapply.spec.ts) · [并发申请](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
 | 同一编号在多个任务中失败 | 按原任务、通道和收件人匹配恢复记录。拦截和重试不增加首发尝试数。 | [筛选本地服务返回的任务](../web/e2e/insights.spec.ts) · [预设回执组合](../web/e2e/outcomes.spec.ts) |
 | 下载过程中切换筛选，或收到 HTML 错误页 | 文件仍按点击时的筛选生成。错误页不会保存为 CSV，可重新下载。 | [下载测试](../web/e2e/export.spec.ts) |
+| 导出期间查看操作记录，或跨标签页继续旧版驳回 | 按原筛选完成下载，旧版驳回返回冲突且不改变已生效的审批。 | [切换页签与审批冲突](../web/e2e/exportTabs.spec.ts) |
+| 2,000 次首发中成功 1,997 次 | 首次和最终送达率均按一位小数四舍五入为 99.9%。 | [送达率取整](../web/e2e/outcomes.spec.ts) |
 | 首发或重试过期 | 未投递和拦截单独统计。过期 CSV 使用过期记录时间，只有重试行填写来源编号。 | [预设任务和下载响应](../web/e2e/outcomes.spec.ts) · [服务端 CSV 字节校验](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
