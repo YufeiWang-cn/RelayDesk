@@ -16,6 +16,7 @@ import {
 } from './relay'
 
 const props = defineProps<{
+  externalUpdate: boolean
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
   previousVersion?: Task, revisionTask?: Task, attempts: Task[], unverified: boolean
 }>()
@@ -276,6 +277,9 @@ async function run(action: Operation) {
       <ActorPicker v-model="actor" :disabled="!!confirm || busy || loading"/>
     </template>
     <div class="detail">
+      <p v-if="externalUpdate" class="notice external-update" role="status">
+        其他标签页有更新。{{ confirm ? '已保留本次输入，返回后可核对新状态。' : '请核对最新任务状态。' }}
+      </p>
       <div class="detail-title">
         <h2>{{ task.title }}</h2>
         <span v-if="unverified" class="badge PENDING">待核对</span>
@@ -396,7 +400,7 @@ async function run(action: Operation) {
         <CircleAlert/>{{ (stale && loadError) || error }}
         <button v-if="stale && !loading" class="text-btn" @click="emit('conflict')">重试刷新</button>
       </div>
-      <div v-if="success" ref="resultMessage" class="notice success" role="status" tabindex="-1"><CircleCheck/>{{ success.message }}</div>
+      <div v-if="success && !externalUpdate" ref="resultMessage" class="notice success" role="status" tabindex="-1"><CircleCheck/>{{ success.message }}</div>
       <div v-if="confirm" ref="confirmation" class="action-confirmation" role="group" aria-labelledby="confirm-text"
         @keydown="preventHeldKey">
         <div id="confirm-text" class="confirm">

@@ -10,6 +10,8 @@ import { canCreate, type Actor } from './actors'
 import { applications } from './attempts'
 import { dueForCheck } from './deliveryPolicy'
 import DeliveryInsights from './DeliveryInsights.vue'
+import SchedulerHealth from './SchedulerHealth.vue'
+import { useTaskUpdates } from './taskUpdates'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
@@ -78,6 +80,7 @@ watch(numPages, n => { currentPage.value = Math.min(currentPage.value, n) })
 watch(title, name => { document.title = name + ' · RelayDesk' })
 
 let reloadId = 0
+const updates = useTaskUpdates(id => tasks.value.find(task => task.id === id), checkDueTasks)
 async function load(edit?: Task) {
   if (edit) unverified.value.add(edit.id)
   const id = ++reloadId
@@ -91,6 +94,7 @@ async function load(edit?: Task) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
     tasks.value = ts
+    ts.forEach(updates.acknowledge)
     if (edit) unverified.value.delete(edit.id)
     else unverified.value.clear()
     templates.value = tm
@@ -139,6 +143,7 @@ function save(task: Task, created = false) {
   ++reloadId
   loading.value = false
   const idx = tasks.value.findIndex(t => t.id === task.id)
+  if (idx === -1 || task.version > tasks.value[idx].version) updates.publish(task)
   if (idx !== -1) tasks.value[idx] = task
   else tasks.value.unshift(task)
   if (created) {
@@ -151,14 +156,18 @@ const nextCheck = new WeakMap<Task, number>()
 let pollTimer: number | undefined
 let polling = false
 function canCheck(task: Task) {
-  if (loading.value || document.hidden || page.value === 'templates') return false
+  if (loading.value || document.hidden) return false
   if (modal.value === 'details') return task.id === taskId.value && !detailPanel.value?.hasPendingAction
-  return modal.value === null
+  return modal.value === null && page.value !== 'templates'
 }
+watch(() => [modal.value, detailPanel.value?.hasPendingAction, loading.value], () => {
+  if (updates.pending.size) checkDueTasks()
+}, { flush: 'post' })
 async function checkDueTasks() {
   if (polling) return
   const now = Date.now()
-  const due = tasks.value.filter(task => dueForCheck(task, now) && (nextCheck.get(task) ?? 0) <= now && canCheck(task))
+  const due = tasks.value.filter(task => (dueForCheck(task, now) || (updates.pending.has(task.id) && !unverified.value.has(task.id)))
+    && (nextCheck.get(task) ?? 0) <= now && canCheck(task))
   if (!due.length) return
   polling = true
   const generation = reloadId
@@ -174,6 +183,7 @@ async function checkDueTasks() {
         if (validSnapshot(fresh, task) && fresh.version > task.version) {
           tasks.value[index] = fresh
           unverified.value.delete(task.id)
+          updates.acknowledge(fresh)
         }
       } catch {
         nextCheck.set(task, Date.now() + 15000)
@@ -250,6 +260,9 @@ onBeforeUnmount(() => {
         <div v-if="error" class="notice error" role="alert">
           <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load()">重试</button>
         </div>
+        <div v-if="updates.pending.size && !modal" class="notice external-update" role="status">
+          其他标签页有任务更新。<button class="text-btn" :disabled="loading" @click="load()">刷新任务列表</button>
+        </div>
         <div v-if="page === 'tasks'" class="metrics">
           <button v-for="m in counts" :key="m.id" :class="['metric', m.id, { active: stage === m.id && channel === 'ALL' && !query }]"
             :aria-pressed="stage === m.id && channel === 'ALL' && !query" @click="navigate('tasks','ALL',m.id)">
@@ -261,6 +274,7 @@ onBeforeUnmount(() => {
         <template v-if="page === 'insights'">
           <DeliveryInsights v-if="ready" :tasks="tasks" @open="openTask"/>
           <div v-else-if="loading" class="empty"><RefreshCw class="spin"/><strong>正在加载</strong></div>
+          <SchedulerHealth/>
         </template>
         <section v-else :class="{ board: page === 'tasks' }">
           <header class="board-head">
@@ -339,9 +353,11 @@ onBeforeUnmount(() => {
     <TaskForm v-if="modal === 'new' || modal === 'edit'" :actor="actor" :templates="templates" :initial-id="templateId"
       :initial-channel="channel" :draft="modal === 'edit' ? detail : undefined" :loading="loading" :load-error="error"
       :previous-version="modal === 'edit' ? previousVersion : undefined"
+      :external-update="modal === 'edit' && updates.pending.has(taskId)"
       @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
     <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" v-model:actor="actor" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
+      :external-update="updates.pending.has(detail.id)"
       :previous-version="previousVersion" :revision-task="revisionTask" :attempts="attempts"
       :unverified="unverified.has(detail.id)" @uncertain="unverified.add($event)"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>

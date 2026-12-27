@@ -31,6 +31,8 @@ import static io.relaydesk.domain.Status.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class FileRecoveryTest {
+    private static final String LAST_TIMER = "timer-" + TaskStore.BATCH_SIZE;
+
     private static String databaseUrl(Path temp) throws Exception {
         Properties settings = new Properties();
         try (var input = new ClassPathResource("application.properties").getInputStream()) {
@@ -168,19 +170,23 @@ class FileRecoveryTest {
         }
     }
 
+    private static void scheduleOneMoreThanAFullBatch(TaskStore store, Instant due) {
+        for (int i = 0; i <= TaskStore.BATCH_SIZE; i++) {
+            String id = "timer-" + i;
+            Task draft = Task.create(id, "批次测试", TemplateCatalog.require("arrival"),
+                    List.of("demo-007"), due.minusSeconds(30), AUTHOR);
+            Task task = approve(draft, due.minusSeconds(20)).schedule(4, due, due.minusSeconds(5), AUTHOR);
+            store.insert(id, "{}", task);
+        }
+    }
+
     @Test
     void aFullPageOfStaleVersionsCannotStarveLaterDueTasks(@TempDir Path temp) throws Exception {
         Instant now = Instant.parse("2028-01-03T08:30:45Z");
         try (Connection db = DriverManager.getConnection(databaseUrl(temp))) {
             ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
             TaskStore store = store(db);
-            for (int i = 0; i <= TaskStore.BATCH_SIZE; i++) {
-                String id = "timer-" + i;
-                Task draft = Task.create(id, "批次测试", TemplateCatalog.require("arrival"),
-                        List.of("demo-007"), now.minusSeconds(30), AUTHOR);
-                Task task = approve(draft, now.minusSeconds(20)).schedule(4, now, now.minusSeconds(5), AUTHOR);
-                store.insert(id, "{}", task);
-            }
+            scheduleOneMoreThanAFullBatch(store, now);
             // Simulate a full batch whose conditional writes cannot succeed.
             try (var update = db.prepareStatement("UPDATE message_task SET revision = revision + 1 WHERE seq <= ?")) {
                 update.setInt(1, TaskStore.BATCH_SIZE);
@@ -188,11 +194,46 @@ class FileRecoveryTest {
             }
             var worker = new ScheduledDelivery(store, Clock.fixed(now, ZoneOffset.UTC));
             worker.tick();
-            String last = "timer-" + TaskStore.BATCH_SIZE;
-            assertThat(store.get(last).status()).isEqualTo(SCHEDULED);
+            assertThat(store.get(LAST_TIMER).status()).isEqualTo(SCHEDULED);
             worker.tick();
-            assertThat(store.get(last).status()).isEqualTo(COMPLETED);
+            assertThat(store.get(LAST_TIMER).status()).isEqualTo(COMPLETED);
             assertThat(store.get("timer-0").status()).isEqualTo(SCHEDULED);
+        }
+    }
+
+    @Test
+    void reopeningBetweenBatchesExpiresOnlyTheUnprocessedTask(@TempDir Path temp) throws Exception {
+        String url = databaseUrl(temp);
+        Instant due = Instant.parse("2028-01-03T08:30:45Z");
+        List<Task> completed;
+        Task remaining;
+        try (Connection db = DriverManager.getConnection(url)) {
+            ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
+            TaskStore store = store(db);
+            scheduleOneMoreThanAFullBatch(store, due);
+            new ScheduledDelivery(store, Clock.fixed(due, ZoneOffset.UTC)).tick();
+            completed = store.list().stream().filter(task -> task.status() == COMPLETED).toList();
+            assertThat(completed).hasSize(TaskStore.BATCH_SIZE);
+            remaining = store.get(LAST_TIMER);
+            assertThat(remaining.status()).isEqualTo(SCHEDULED);
+            crash(db);
+        }
+
+        try (Connection db = DriverManager.getConnection(url)) {
+            TaskStore store = store(db);
+            Instant restoredAt = due.plusSeconds(301);
+            assertThat(store.dueIds(restoredAt)).containsExactly(LAST_TIMER);
+            var worker = new ScheduledDelivery(store, Clock.fixed(restoredAt, ZoneOffset.UTC));
+            worker.run(null);
+            worker.tick();
+            Task expired = store.get(LAST_TIMER);
+            assertThat(expired.status()).isEqualTo(EXPIRED);
+            assertThat(expired).isEqualTo(remaining.dispatchDue(restoredAt));
+            assertThat(expired.events()).extracting(Event::action).containsOnlyOnce(Action.EXPIRE)
+                    .doesNotContain(Action.DISPATCH);
+            worker.tick();
+            assertThat(store.list()).hasSize(TaskStore.BATCH_SIZE + 1).containsAll(completed).contains(expired);
+            assertThat(store.dueIds(restoredAt)).isEmpty();
         }
     }
 

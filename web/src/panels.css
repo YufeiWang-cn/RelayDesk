@@ -47,6 +47,7 @@ dialog.compact { margin: auto; height: auto; width: min(465px, calc(100vw - 28px
 .notice .text-btn { margin-left: auto }
 .notice.error { color: #b4364c; background: #fff1f4 }
 .notice.success { color: #087458; background: #e7f9f2 }
+.notice.external-update { color: #475281; background: var(--soft); margin-bottom: 12px }
 .workspace > .notice { margin-bottom: 20px }
 .panel fieldset { border: 0; padding: 0; min-width: 0 }
 .panel label { margin-bottom: 9px; font-size: 14px; font-weight: 580 }

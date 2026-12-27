@@ -9,6 +9,7 @@ import { beginDraftRequest, findDraftRequest, finishDraftRequest } from './pendi
 import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
+  externalUpdate: boolean
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
   actor: Actor, draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
@@ -159,6 +160,9 @@ async function submit(recover = false) {
 <template>
   <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
     <form id="new-task" @submit.prevent="submit()">
+      <p v-if="externalUpdate" class="notice external-update" role="status">
+        其他标签页已更新这份草稿。当前输入已保留，保存时将核对版本。
+      </p>
       <div v-if="original?.revisionOf" class="rejection-note">
         <strong>上一版驳回原因</strong>
         <p>{{ rejectionReason(previousVersion) }}</p>

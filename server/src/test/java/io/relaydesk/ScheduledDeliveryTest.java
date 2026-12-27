@@ -40,14 +40,18 @@ class ScheduledDeliveryTest {
 
     @BeforeEach
     void scheduleOneMoreThanAFullBatch() {
-        Instant start = DUE.minusSeconds(30);
-        for (int i = 1; i <= TaskStore.BATCH_SIZE + 1; i++) {
-            String id = "timer-" + i;
+        scheduleTimers("timer-", TaskStore.BATCH_SIZE + 1, DUE);
+    }
+
+    private void scheduleTimers(String prefix, int count, Instant due) {
+        Instant start = due.minusSeconds(30);
+        for (int i = 1; i <= count; i++) {
+            String id = prefix + i;
             Task task = Task.create(id, "到站提醒", TemplateCatalog.require("arrival"), List.of("demo-007"), start, AUTHOR)
                     .apply(Action.SUBMIT, 1, "", start, AUTHOR)
                     .apply(Action.APPROVE, 2, "", start, REVIEWER)
                     .apply(Action.CONFIRM, 3, "", start, VERIFIER)
-                    .schedule(4, DUE, start, AUTHOR);
+                    .schedule(4, due, start, AUTHOR);
             client.insert(id, "{}", task);
         }
     }
@@ -93,6 +97,12 @@ class ScheduledDeliveryTest {
         Task sent = client.get(LAST);
         assertThat(sent.status()).isEqualTo(COMPLETED);
         assertThat(sent).isEqualTo(last.dispatchDue(now));
+        var stats = worker.snapshot();
+        assertThat(stats.dispatched()).isEqualTo(100);
+        assertThat(stats.maxDispatchDelayMillis()).isEqualTo(299_000);
+        assertThat(stats.changed()).isEqualTo(point == CancelAt.BEFORE_READ ? 1 : 0);
+        assertThat(stats.conflicts()).isEqualTo(point == CancelAt.BEFORE_CONDITIONAL_WRITE ? 1 : 0);
+        assertThat(stats.processingFailures()).isZero();
         now = DUE.plusSeconds(301);
         worker.tick();
         assertThat(client.get(LAST)).isEqualTo(sent);
@@ -100,15 +110,80 @@ class ScheduledDeliveryTest {
     }
 
     @Test
+    void aFailedScanPreservesTheLastSuccessAndCursorUntilTheDatabaseRecovers() {
+        var worker = new ScheduledDelivery(new TaskStore(jdbc, json) {
+            @Override List<DueTask> dueBatch(Instant through, DueTask after) {
+                if (now.equals(DUE.plusSeconds(2))) throw new IllegalStateException("模拟查询中断");
+                return super.dueBatch(through, after);
+            }
+        }, clock);
+        var api = new SchedulerApi(client, worker, clock);
+        assertThat(api.health().worker().lastScanAt()).isNull();
+        assertThat(client.backlog(DUE.minusNanos(1)).dueChecks()).isZero();
+        assertThat(api.health().dueChecks()).isEqualTo(101);
+        worker.tick();
+        now = DUE.plusSeconds(2);
+        worker.tick();
+        var delayed = api.health();
+        assertThat(delayed.dueChecks()).isOne();
+        assertThat(delayed.oldestDelayMillis()).isEqualTo(2000);
+        assertThat(delayed.worker().lastScanAt()).isEqualTo(now);
+        assertThat(delayed.worker().lastSuccessfulScanAt()).isEqualTo(DUE);
+        assertThat(delayed.worker().scanFailures()).isOne();
+        now = DUE.plusSeconds(301);
+        worker.tick();
+        assertThat(api.health().worker().lastSuccessfulScanAt()).isEqualTo(now);
+        assertThat(api.health().worker().expired()).isOne();
+        assertThat(api.health().worker().dispatched()).isEqualTo(100);
+        assertThat(api.health().dueChecks()).isZero();
+        assertThat(api.health().oldestDelayMillis()).isZero();
+        assertThat(new ScheduledDelivery(client, clock).snapshot().scanFailures()).isZero();
+    }
+
+    @Test
+    void newlyDueTasksCannotKeepTheScanOpenAndStarveARepairedTask() {
+        Task first = client.get(FIRST);
+        jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE task_id = ?").param(FIRST).update();
+        var worker = new ScheduledDelivery(client, clock);
+        worker.tick();
+        assertThat(client.get(FIRST)).isEqualTo(first);
+        assertThat(client.get(LAST).status()).isEqualTo(SCHEDULED);
+        jdbc.sql("UPDATE message_task SET revision = ? WHERE task_id = ?").params(first.version(), FIRST).update();
+
+        // Without a fixed cutoff these new timers would fill the rest of the second page.
+        now = DUE.plusSeconds(2);
+        scheduleTimers("next-", TaskStore.BATCH_SIZE - 1, now);
+        worker.tick();
+        assertThat(client.get(LAST).status()).isEqualTo(COMPLETED);
+        assertThat(client.get("next-1").status()).isEqualTo(SCHEDULED);
+
+        now = DUE.plusSeconds(4);
+        scheduleTimers("latest-", 1, now);
+        worker.tick();
+        assertThat(client.get(FIRST)).isEqualTo(first.dispatchDue(now));
+        assertThat(client.list()).filteredOn(task -> task.status() == SCHEDULED)
+                .extracting(Task::id).containsExactly("latest-1");
+        now = DUE.plusSeconds(6);
+        worker.tick();
+        assertThat(client.list()).allMatch(task -> task.status() == COMPLETED);
+    }
+
+    @Test
     void anUnreadableSnapshotAndStaleRowsDoNotStarveLaterTasksOrPreventRecovery() {
         Task first = client.get(FIRST);
         // Leave the entire first batch in the queue, with both a read error and rejected writes.
         jdbc.sql("UPDATE message_task SET snapshot = '{' WHERE task_id = ?").param(FIRST).update();
+        var worker = new ScheduledDelivery(client, clock);
+        worker.run(null);
+        assertThat(worker.snapshot().restoreFailures()).isOne();
         jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE seq BETWEEN 2 AND ?")
                 .param(TaskStore.BATCH_SIZE).update();
-        var worker = new ScheduledDelivery(client, clock);
+        assertThat(client.backlog(now).dueChecks()).isEqualTo(101);
         worker.tick();
         assertThat(client.get(LAST).status()).isEqualTo(SCHEDULED);
+        assertThat(worker.snapshot().readFailures()).isOne();
+        assertThat(worker.snapshot().conflicts()).isEqualTo(TaskStore.BATCH_SIZE - 1);
+        assertThat(worker.snapshot().dispatched()).isZero();
         now = DUE.plusSeconds(2);
         worker.tick();
         Task sent = client.get(LAST);

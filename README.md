@@ -87,9 +87,11 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 | `RD-1006` 的 8 个失败项完成重试 | 175 | 159 | 4 | 12 | **93.1%** |
 | 同一批重试在投递前过期 | 175 | 159 | 0 | 16 | 90.9% |
 
-![初始数据的投递分析，展示送达构成、通道对比、未送达任务与过期统计](docs/images/insights.png)
+![初始数据的投递分析，展示送达构成、通道对比、未送达任务、过期统计与调度状态](docs/images/insights.png)
 
 点击通道可筛选结果，点击「查看原任务」可追溯首发名单。过期任务可单独导出未投递和拦截名单，文件标明系统记录过期的时间。[查看统计口径](docs/guide.md#投递分析) · [查看 CSV 字段](docs/api.md#8-导出已完成或已过期任务的回执)
+
+**排期到了，消息还没发出？** 在「投递分析」底部查看[调度状态](docs/guide.md#调度状态)。先看多少项检查已到期、最久等了多久，再展开明细核对最近一次成功扫描、自动投递、转人工确认及异常次数。也可以直接请求 [`GET /api/scheduler`](docs/api.md#调度状态)。
 
 ## 系统架构
 
@@ -104,6 +106,8 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 | 创建成功后丢失响应，如何避免多建一份 | 原标签页暂存请求摘要与随机标识。服务按标识查重，并核对请求内容和创建身份 | [浏览器暂存](web/src/pendingDraft.ts) · [任务接口](server/src/main/java/io/relaydesk/TaskApi.java) |
 | 审批通过后名单或模板变了怎么办 | 任务保存独立的正文、日期和收件人快照。修订和重试有独立编号和审批记录 | [任务模型](server/src/main/java/io/relaydesk/domain/Task.java) · [修订对比](web/src/RevisionComparison.vue) |
 | 撤销定时与到期投递恰好同时发生 | 按任务版本条件更新，状态、逐条回执和事件在同一行写入。冲突方需读回最新结果 | [调度器](server/src/main/java/io/relaydesk/ScheduledDelivery.java) · [快照存储](server/src/main/java/io/relaydesk/TaskStore.java) |
+| 两个标签页正在处理同一任务 | 同源页面只交换任务编号和版本。接收页向服务核对，编辑中保留输入，旧版保存仍受版本检查保护 | [跨页通知](web/src/taskUpdates.ts) · [双页回归](web/e2e/tabUpdates.spec.ts) |
+| 处理一批任务时服务中断 | 从数据库恢复未完成的检查，按实际时刻核对有效期和延迟上限，已投递任务保留原回执 | [重启验证](server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
 | 重试后如何保留首发结果 | 分析页关联各次回执计算恢复人数，CSV 按单次任务导出 | [统计逻辑](web/src/deliveryReport.ts) · [文件导出](server/src/main/java/io/relaydesk/ReceiptExport.java) |
 
 默认只监听本机回环地址。任务列表一次加载完整快照，适合小规模演示、教学和回归测试。三种渠道共用确定性的模拟规则，未接入运营商或邮件服务。请只使用虚拟内容，保留默认的本机访问范围。

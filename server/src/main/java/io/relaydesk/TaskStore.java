@@ -3,6 +3,7 @@ package io.relaydesk;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaydesk.domain.Task;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -21,6 +22,7 @@ class TaskStore {
     record Saved(Task task, boolean created) {}
     record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot) {}
     record DueTask(String id, OffsetDateTime due, long seq) {}
+    record Backlog(long dueChecks, long oldestDelayMillis) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -80,6 +82,16 @@ class TaskStore {
 
     List<String> dueIds(Instant now) {
         return dueBatch(now, null).stream().map(DueTask::id).toList();
+    }
+
+    // Include all due checks, even when a snapshot is damaged or the queue spans several batches.
+    Backlog backlog(Instant now) {
+        return jdbc.sql("SELECT COUNT(*), MIN(scheduled_at) FROM message_task WHERE scheduled_at <= ?")
+                .param(now.atOffset(ZoneOffset.UTC)).query((rs, i) -> {
+                    OffsetDateTime oldest = rs.getObject(2, OffsetDateTime.class);
+                    return new Backlog(rs.getLong(1), oldest == null ? 0
+                            : Duration.between(oldest.toInstant(), now).toMillis());
+                }).single();
     }
 
     List<DueTask> dueBatch(Instant through, DueTask after) {

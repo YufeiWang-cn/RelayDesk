@@ -301,3 +301,25 @@ curl -sS "$base/tasks/$id"
 3. **人工确认需要独立操作。** 只有任务创建身份可在 `ON_HOLD` 执行 `RELEASE`。可用 `weekly` 周报模板演练，若服务在计划时间过去 121 分钟后才恢复，版本 5 的排期会被暂挂并变为版本 6。使用第 2 节的 `act RELEASE 6 AUTHOR` 恢复为版本 7 的 `APPROVED`。如需投递，再用新版本单独提交 `DISPATCH` 或安排新排期。到站提醒超过 5 分钟会直接过期，不能恢复。直接提交 `HOLD` 或 `EXPIRE` 返回 `400`。
 
 服务按最近的排期或正文截止时间检查任务，每批上限 100，批次之间间隔 2 秒。浏览器可以关闭。使用原数据库重启时，服务根据快照校正检查时间，逐条读取当前时刻，按任务版本写回。未完成的系统处理不会提前记作成功。
+
+## 调度状态
+
+`GET /api/scheduler` 返回本地服务的全局调度快照。查询不触发任务执行。接口直接统计数据库中的到期索引，不读取任务正文、名单或回执。
+
+```sh
+curl -sS http://127.0.0.1:8080/api/scheduler
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `observedAt` | 服务端采集时刻，UTC |
+| `dueChecks` | 截至采集时刻到期的检查总量，包含正文到期和排期投递，跨全部批次统计 |
+| `oldestDelayMillis` | 最早到期的检查已等待的毫秒数，空队列为 0 |
+| `worker.lastScanAt`、`worker.lastSuccessfulScanAt` | 最近一次扫描、最近一次成功读取队列的开始时刻。空队列也算查询成功，暂无对应扫描时为 `null` |
+| `worker.dispatched`、`worker.expired`、`worker.held` | 调度器已写入的自动投递、过期、转人工确认次数。手动投递不计入 |
+| `worker.maxDispatchDelayMillis` | 成功写入的自动投递中，处理时刻相对计划时刻的最大延迟。尚无自动投递时为 0 |
+| `worker.changed`、`worker.conflicts` | 选中后已无需处理的次数、版本条件写入未成功的次数 |
+| `worker.scanFailures`、`worker.readFailures` | 扫描队列失败次数、读取或核对单条任务快照失败次数 |
+| `worker.processingFailures`、`worker.restoreFailures` | 单条处理或写入异常次数、启动时校正单条索引失败次数 |
+
+`worker` 仅保留进程本次启动以来的统计。积压查询和进程计数分别采集，任务正在处理时两者可能相差一次更新。失败次数按尝试累计，同一任务可能出现多次。

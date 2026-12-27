@@ -54,6 +54,10 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | 另一个标签页撤销、取消或重设排期 | 原页面读回新版本后，详情状态与服务端一致，旧版成功提示消失。 | [跨标签核对](../web/e2e/schedule.spec.ts) |
 | 本地时间重复或不存在 | 纽约秋季回拨时分别核对两次 01:30 对应的 UTC 时刻。春季跳时期间拒绝不存在的时间。 | [夏令时排期](../web/e2e/timezone.spec.ts) |
 | 保持日期表单打开跨过 UTC 零点 | 保留名单和名称，立即更新日期错误与预览。已提交但丢失响应的原请求仍能核对。 | [跨日与重放](../web/e2e/retry.spec.ts) |
+| 同一浏览器的两个标签页同时操作 | 远期排期被撤销后原页主动读取新版本。草稿输入、驳回意见和本页身份保留，旧版保存返回冲突。 | [跨标签通知](../web/e2e/tabUpdates.spec.ts) |
+| 新到期任务持续加入、扫描查询中断 | 按本轮截止时间读完后回扫已修复的记录。扫描失败保留上次成功时间，恢复后按当前延迟处理。 | [调度回扫与统计](../server/src/test/java/io/relaydesk/ScheduledDeliveryTest.java) |
+| 首批 100 条已完成，下一批开始前数据库异常关闭 | 重开后原有回执不变，延迟 301 秒的第 101 条到站提醒只写入一次过期事件。 | [批次恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
+| 查看调度状态时接口中断或返回无效数据 | 保留上次结果并提示重试，恢复后再更新。隐藏页面暂停轮询，通道筛选不改变全局统计。 | [调度状态卡](../web/e2e/schedulerHealth.spec.ts) |
 | 数据库异常停止或重复初始化样例 | 重开文件库后能读回已保存的草稿和送审结果，原标识重放返回最新快照。再次初始化样例保留已有审核决定。 | [文件恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) · [样例初始化](../server/src/test/java/io/relaydesk/DemoTasksTest.java) |
 
 文件恢复测试对临时库执行 `SHUTDOWN IMMEDIATELY` 后重新连接。覆盖范围限于 H2 异常停止与重开，未模拟强制终止应用进程、断电或硬件故障。
