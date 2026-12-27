@@ -409,7 +409,12 @@ async function run(action: Operation) {
             <label for="reason">驳回意见 <small>{{ noteCount }} / 200</small></label>
             <textarea v-model="note" :disabled="busy" id="reason" placeholder="请说明驳回原因" rows="3"></textarea>
           </template>
-          <p v-else-if="confirm === 'SUBMIT'">确认提交初审？提交后将锁定本次消息和 {{ task.receipts.length }} 位收件人的名单。</p>
+          <template v-else-if="confirm === 'SUBMIT'">
+            <p>确认提交初审？提交后将锁定本次消息和 {{ task.receipts.length }} 位收件人的名单。</p>
+            <p class="submit-list" tabindex="0" aria-label="本次送审名单">
+              {{ task.receipts.map(r => r.recipient + (r.status === 'BLOCKED' ? '（拦截）' : '')).join('、') }}
+            </p>
+          </template>
           <p v-else-if="confirm === 'APPROVE'">确认初审通过？任务将进入待复核，仍需单独复核。</p>
           <p v-else-if="confirm === 'CONFIRM'">确认复核通过？任务将进入待发送，可投递 {{ waiting }} 位，已拦截 {{ blocked }} 位。此操作不会立即投递。</p>
           <p v-else-if="confirm === 'RELEASE'">确认恢复待发送？不会自动投递，也不会恢复原排期。请另行选择模拟发送或定时发送。</p>

@@ -88,6 +88,32 @@ test('a remote draft edit warns the editor without replacing input or silently a
   expect(saved.receipts.map(row => row.recipient)).toEqual(['demo-003'])
 })
 
+test('a lost edit announces the verified version to a second tab without replaying the write', async ({ page, context }) => {
+  const task = await draft(page, '跨页核对丢包修改')
+  const other = await context.newPage()
+  await open(other, task)
+  await button(other, '收件人与回执（1）').click()
+  await open(page, task)
+  let writes = 0
+  await page.route('**/api/tasks/' + task.id + '/edit', async route => {
+    writes++
+    const saved = await route.fetch()
+    expect(saved.status()).toBe(200)
+    await route.abort('failed')
+  })
+  await button(page, '编辑草稿').click()
+  await page.locator('#recipients').fill('demo-004')
+  await button(page, '保存修改').click()
+  await button(page, '返回核对最新任务').click()
+  await other.bringToFront()
+  await expect(other.locator('.receipt code')).toHaveText('demo-004')
+  await button(other, '提交初审').click()
+  await expect(other.locator('.submit-list')).toHaveText('demo-004')
+  expect(writes).toBe(1)
+  const current: Task = await (await page.request.get('/api/tasks/' + task.id)).json()
+  expect(current.events.map(e => e.action)).toEqual(['CREATE', 'EDIT'])
+})
+
 test('an approval in another tab preserves the open rejection and the local identity', async ({ page, context }) => {
   const task = await advanceTask(page.request, await draft(page, '跨页审核意见保护'), 'SUBMIT')
   await open(page, task)

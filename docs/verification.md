@@ -27,6 +27,8 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | 场景 | 预期结果 | 验证入口 |
 | --- | --- | --- |
 | 创建成功后丢失响应 | 原身份和原内容重试沿用同一请求标识，服务返回 `200`，列表中只有一份草稿。换内容复用标识返回 `409`。 | [创建丢包](../web/e2e/retry.spec.ts) · [任务接口](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 创建响应中断后，另一页用同样人数换了名单 | 回放原请求后先核对差异，确认后再打开已有任务。送审前可核对实际收件人。 | [恢复核对](../web/e2e/retry.spec.ts) |
+| 编辑已经落库，响应中断后成功读取新版本 | 通知同浏览器中的另一页重新查询。两页均显示新名单，服务端只有一次编辑事件。 | [跨页恢复](../web/e2e/tabUpdates.spec.ts) |
 | 修改名单后丢失响应，刷新也失败 | 保留输入，重开详情仍显示「待核对」。核实新名单后才可送审，历史中只增加一次编辑。 | [编辑中断](../web/e2e/draftSafety.spec.ts) |
 | 标题或分组名只有零宽字符或空白占位符 | 表单拦截不可见名称。直接提交不可见名称、数字或布尔值返回 `400`。带有 emoji 的正常名称可保存。 | [表单校验](../web/e2e/draftSafety.spec.ts) · [任务接口](../server/src/test/java/io/relaydesk/TaskApiTest.java) · [分组接口](../server/src/test/java/io/relaydesk/GroupApiTest.java) |
 | 另一页面更新或删除分组 | 加入名单前重新核对成员。版本冲突、读取失败或合并超限时保留当前输入，已保存任务的名单不变。 | [分组合并](../web/e2e/groups.spec.ts) · [分组快照](../server/src/test/java/io/relaydesk/GroupApiTest.java) |

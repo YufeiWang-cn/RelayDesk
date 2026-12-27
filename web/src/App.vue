@@ -93,8 +93,13 @@ async function load(edit?: Task) {
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
+    // A disconnected edit may have committed. Broadcast only a version confirmed by this read.
+    for (const task of ts) {
+      const prior = unverified.value.has(task.id) && tasks.value.find(t => t.id === task.id)
+      if (prior && task.version > prior.version) updates.publish(task)
+      else updates.acknowledge(task)
+    }
     tasks.value = ts
-    ts.forEach(updates.acknowledge)
     if (edit) unverified.value.delete(edit.id)
     else unverified.value.clear()
     templates.value = tm

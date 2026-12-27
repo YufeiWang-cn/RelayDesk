@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
-import { topActor } from './actors'
+import { actorHeaders, topActor } from './actors'
 
 test('retry after a lost response reuses the saved draft and request key', async ({ page }) => {
   const keys: string[] = []
@@ -121,6 +121,91 @@ test('a lost create survives closing and reloading, without deduplicating new re
   await page.reload()
   await page.getByRole('searchbox').fill(title)
   await expect(page.locator('tbody tr')).toHaveCount(2)
+})
+
+test('a replay compares changed recipients and retains the original key until acknowledged', async ({ page, request }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  const attempts = await loseFirstCreate(page)
+  const title = '丢包后核对名单'
+  const review = page.getByRole('dialog', { name: '核对已存任务' })
+  const check = page.getByRole('button', { name: '核对旧请求', exact: true })
+  const storage = () => page.evaluate(() => JSON.stringify(sessionStorage))
+  await page.goto('/')
+  await submitDraft(page, title)
+  await expect(page.getByRole('alert')).toContainText('创建结果未确认')
+  await expect(check).toBeEnabled()
+  const { id, key } = attempts[0]
+  const path = '/api/tasks/' + id
+  const original: Task = await (await request.get(path)).json()
+  const recipients = ['demo-318', 'demo-319']
+  // Only one recipient changed. Counts, title, template and content all match.
+  const replace = await request.post(path + '/edit', {
+    headers: actorHeaders('AUTHOR'),
+    data: { version: original.version, title, templateId: original.templateId, recipients },
+  })
+  expect(replace.status()).toBe(200)
+  await page.getByRole('button', { name: '创建草稿', exact: true }).click()
+  await expect(review).toBeVisible()
+  await expect(review.locator('.added-recipients')).toHaveText('新增 1 位 · demo-319')
+  await expect(review.locator('.removed-recipients')).toHaveText('移除 1 位 · demo-317')
+  await expect(page.locator('.detail')).toHaveCount(0)
+  expect(await storage()).toContain(key)
+  await review.getByRole('button', { name: '返回表单' }).click()
+  await expect(page.locator('#recipients')).toHaveValue('demo-317, demo-318')
+  await expect(check).toBeEnabled()
+
+  // A later check must use the latest edited version, even after leaving the comparison.
+  const edit = await request.post(path + '/edit', {
+    headers: actorHeaders('AUTHOR'),
+    data: { version: (await replace.json()).version, title: '改成周报', templateId: 'weekly', recipients },
+  })
+  expect(edit.status()).toBe(200)
+  const saved: Task = await edit.json()
+  await page.reload()
+  await page.getByRole('button', { name: '新建任务', exact: true }).click()
+  await page.locator('#title').fill(title)
+  await page.locator('#recipients').fill('demo-317, demo-318')
+  await check.click()
+  const sides = review.locator('.draft-review article')
+  await expect(sides.nth(0)).toContainText(title)
+  await expect(sides.nth(0)).toContainText('包裹到站提醒 V1')
+  await expect(sides.nth(0)).toContainText(original.content)
+  await expect(sides.nth(1)).toContainText(saved.title)
+  await expect(sides.nth(1)).toContainText('每周精选周报 V1')
+  await expect(sides.nth(1)).toContainText(saved.content)
+  expect(await review.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await review.getByRole('button', { name: '确认打开已存任务' }).click()
+  await expect(page.locator('.detail .task-id')).toHaveText(id)
+  await expect(page.locator('.detail .preview p')).toHaveText(saved.content)
+  expect(await storage()).not.toContain(key)
+  expect(attempts.map(a => a.status)).toEqual([201, 200, 200])
+  expect(attempts.every(a => a.key === key && a.id === id)).toBe(true)
+})
+
+test('a date-only edit requires review even when the template and recipient list did not change', async ({ page, request }) => {
+  const attempts = await loseFirstCreate(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: '新建任务', exact: true }).click()
+  await page.locator('#template').selectOption('event')
+  await page.locator('#title').fill('核对日期变动')
+  await page.locator('#template-date').fill('2099-06-11')
+  await page.locator('#recipients').fill('demo-320')
+  await page.getByRole('button', { name: '创建草稿', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('创建结果未确认')
+  const path = '/api/tasks/' + attempts[0].id
+  const { title, templateId, version }: Task = await (await request.get(path)).json()
+  const edit = await request.post(path + '/edit', {
+    headers: actorHeaders('AUTHOR'),
+    data: { version, title, templateId, recipients: ['demo-320'], variables: { eventDate: '2099-06-12' } },
+  })
+  expect(edit.status()).toBe(200)
+  await page.getByRole('button', { name: '核对旧请求', exact: true }).click()
+  const review = page.getByRole('dialog', { name: '核对已存任务' })
+  await expect(review.locator('.draft-review .changed')).toContainText(['2099-06-11', '2099-06-12'])
+  await expect(review).toContainText('名单及顺序未变')
+  await review.getByRole('button', { name: '确认打开已存任务' }).click()
+  await expect(page.locator('.detail .preview p')).toContainText('2099-06-12')
+  expect(attempts).toHaveLength(2)
 })
 
 test('an open draft form revalidates the selected date at UTC midnight without losing input', async ({ page }) => {

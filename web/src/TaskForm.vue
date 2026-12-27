@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
 import { canCreate, type Actor } from './actors'
-import { beginDraftRequest, findDraftRequest, finishDraftRequest } from './pendingDraft'
-import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, validSnapshot, type Channel, type Task, type Template } from './relay'
+import { beginDraftRequest, draftChanges, findDraftRequest, finishDraftRequest } from './pendingDraft'
+import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   externalUpdate: boolean
@@ -87,10 +87,20 @@ const requestBody = computed(() => variable.value && dateValue.value && !useSnap
   ? { ...baseBody.value, variables: { [variable.value.key]: dateValue.value } }
   : baseBody.value)
 const recoveryKey = ref('')
+type Pending = Awaited<ReturnType<typeof beginDraftRequest>>
+const review = shallowRef<{ pending: Pending, task: Task, diff: NonNullable<ReturnType<typeof draftChanges>> }>()
+const reviewNotice = ref<HTMLElement>()
+function openReviewedTask() {
+  if (!review.value) return
+  const { pending, task } = review.value
+  review.value = undefined
+  finishDraftRequest(pending)
+  emit('created', task)
+}
 // Missing V1 dates and dates that passed while offline must still allow exact replays.
 watch(requestBody, async (body, _, onCleanup) => {
   recoveryKey.value = ''
-  if (original || !variable.value || !body.title || !body.recipients.length || problem.value) return
+  if (original || !body.title || !body.recipients.length || problem.value) return
   let outdated = false
   onCleanup(() => { outdated = true })
   const pending = await findDraftRequest(props.actor, body)
@@ -98,19 +108,21 @@ watch(requestBody, async (body, _, onCleanup) => {
 }, { immediate: true })
 async function submit(recover = false) {
   const actor = props.actor
-  if (busy.value || managingGroup.value || stale.value || !canCreate(actor) || (original && !canEditDraft(original, actor))) return
+  if (review.value || busy.value || managingGroup.value || stale.value || !canCreate(actor) || (original && !canEditDraft(original, actor))) return
   error.value = ''
   if (!hasVisibleText(title.value)) { error.value = '请填写可见的任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
-  if (!selected.value) { error.value = '请选择消息模板。'; return }
+  const template = selected.value
+  const message = preview.value
+  if (!template || !message) { error.value = '请选择消息模板。'; return }
   syncUtcDay()
   if (!recover && dateProblem.value) return
-  if (recover && (!recoveryKey.value || original || !variable.value)) return
+  if (recover && (!recoveryKey.value || original)) return
   if (!entries.value.length) { error.value = '请添加至少一位收件人。'; return }
   if (problem.value) return
   busy.value = true
   const body = requestBody.value
-  let pending: Awaited<ReturnType<typeof beginDraftRequest>> | undefined
+  let pending: Pending | undefined
   try {
     if (original) {
       const task = await request<Task>('tasks/' + encodeURIComponent(original.id) + '/edit', {
@@ -132,6 +144,15 @@ async function submit(recover = false) {
     }
     const task = await request<Task>('tasks', { actor, body, key: pending.key })
     if (!validSnapshot(task)) throw new ApiError('未收到完整的任务数据。', 0)
+    const diff = pending.replay && draftChanges(body, template, message.content, task)
+    if (diff) {
+      // Keep the key until acknowledgment, including on Back, Escape and reload.
+      review.value = { pending, task, diff }
+      recoveryKey.value = pending.key
+      await nextTick()
+      reviewNotice.value?.focus()
+      return
+    }
     finishDraftRequest(pending)
     emit('created', task)
   } catch (e) {
@@ -141,7 +162,7 @@ async function submit(recover = false) {
         finishDraftRequest(pending)
         recoveryKey.value = ''
       } else {
-        if (variable.value && body === requestBody.value) recoveryKey.value = pending.key
+        if (body === requestBody.value) recoveryKey.value = pending.key
         error.value = '创建结果未确认，请保持内容不变，点击「' + (recoveryKey.value ? '核对旧请求' : '创建草稿') + '」重试。' +
           (pending.persisted ? '本标签页刷新后，使用相同身份和内容重试可复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
       }
@@ -158,8 +179,32 @@ async function submit(recover = false) {
 </script>
 
 <template>
-  <Panel :title="original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
-    <form id="new-task" @submit.prevent="submit()">
+  <Panel :title="review ? '核对已存任务' : original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
+    <section v-if="review" class="draft-review" aria-label="原请求与已存任务的差异">
+      <p class="notice external-update" ref="reviewNotice" tabindex="-1">
+        已存任务 {{ review.task.id }}（{{ stages[review.task.status] }}）与原请求不同。请核对改动，打开时不会覆盖任务或另建草稿。
+      </p>
+      <article v-for="side in review.diff.sides" :key="side.label">
+        <h3>{{ side.label }} · {{ side.recipients.length }} 位收件人</h3>
+        <strong :class="{ changed: review.diff.titleChanged }">{{ side.title }}</strong>
+        <p :class="{ changed: review.diff.templateChanged }">
+          {{ channels[side.channel].name }} · {{ choices.find(t => t.id === side.templateId)?.name || side.templateId }} V{{ side.version }}
+        </p>
+        <p :class="{ changed: review.diff.contentChanged }">{{ side.content }}</p>
+      </article>
+      <article>
+        <h3>收件人变化</h3>
+        <p v-if="review.diff.added.length" class="added-recipients">新增 {{ review.diff.added.length }} 位 · {{ review.diff.added.join('、') }}</p>
+        <p v-if="review.diff.removed.length" class="removed-recipients">移除 {{ review.diff.removed.length }} 位 · {{ review.diff.removed.join('、') }}</p>
+        <p v-if="review.diff.reordered">共同收件人的顺序已调整。</p>
+        <p v-else-if="!review.diff.added.length && !review.diff.removed.length">名单及顺序未变。</p>
+        <details :open="review.diff.reordered">
+          <summary>查看完整名单</summary>
+          <p v-for="side in review.diff.sides" :key="side.label">{{ side.label }} · {{ side.recipients.join(' → ') }}</p>
+        </details>
+      </article>
+    </section>
+    <form v-show="!review" id="new-task" @submit.prevent="submit()">
       <p v-if="externalUpdate" class="notice external-update" role="status">
         其他标签页已更新这份草稿。当前输入已保留，保存时将核对版本。
       </p>
@@ -205,11 +250,11 @@ async function submit(recover = false) {
         </p>
       </fieldset>
       <div v-if="recoveryKey" class="notice legacy-request">
-        <span>发现相同内容的待确认请求。请先核对原任务，修改日期会另建任务。</span>
+        <span>发现相同内容的待确认请求。请先核对原任务，修改{{ variable ? '日期等' : '' }}内容会另建任务。</span>
         <button type="button" class="text-btn" :disabled="busy || managingGroup" @click="submit(true)">核对旧请求</button>
       </div>
     </form>
-    <RecipientGroups v-if="canCreate(actor)" :actor="actor" :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
+    <RecipientGroups v-if="canCreate(actor)" v-show="!review" :actor="actor" :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
       @append="recipients = $event.join(', '); error = ''"/>
     <template #footer>
       <div v-if="error" class="notice error" role="alert"><CircleAlert/>{{ error }}</div>
@@ -217,13 +262,31 @@ async function submit(recover = false) {
         <div class="notice error" role="alert"><CircleAlert/>{{ loadError }}</div>
         <button type="button" class="btn" :disabled="loading" @click="emit('conflict')">重试刷新</button>
       </template>
+      <template v-else-if="review">
+        <button type="button" class="btn primary open-reviewed" @click="openReviewedTask">确认打开已存任务</button>
+        <button type="button" class="btn" @click="review = undefined">返回表单</button>
+      </template>
       <button v-else type="button" class="btn" :disabled="busy || managingGroup || (stale && loading)" @click="emit('close')">
         {{ stale ? '返回核对最新任务' : '取消' }}
       </button>
-      <button type="submit" form="new-task" class="btn primary" :disabled="busy || managingGroup || stale || !!problem || !!dateProblem">
+      <button v-if="!review" type="submit" form="new-task" class="btn primary" :disabled="busy || managingGroup || stale || !!problem || !!dateProblem">
         <RefreshCw v-if="busy" class="spin"/><Save v-else-if="original"/><FilePlus2 v-else/>
         {{ original ? '保存修改' : '创建草稿' }}
       </button>
     </template>
   </Panel>
 </template>
+
+<style scoped>
+.draft-review { overflow-wrap: anywhere; font-size: 13px; color: #47546b }
+.draft-review article { border: 1px solid var(--line); padding: 14px; border-radius: 10px; margin-top: 12px }
+.draft-review article:first-of-type { background: #f8f9fc }
+.draft-review h3 { font-size: 13px; margin-bottom: 8px; color: var(--ink) }
+.draft-review article p { white-space: pre-wrap; margin-top: 6px }
+.draft-review .changed, .draft-review summary { color: var(--accent) }
+.draft-review summary { cursor: pointer; margin-top: 8px }
+.draft-review .added-recipients { color: #087958 }
+.draft-review .removed-recipients { color: #b83c50 }
+.open-reviewed { margin-right: auto }
+.legacy-request button { flex-shrink: 0 }
+</style>
