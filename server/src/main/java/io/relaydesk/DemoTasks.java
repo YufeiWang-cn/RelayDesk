@@ -43,7 +43,7 @@ class DemoTasks implements ApplicationRunner {
     private void sample(String id, String title, String template, int count, int age, Action... actions) {
         // The colon reserves a namespace that HTTP request keys cannot use.
         String key = "seed:" + id;
-        if (store.replay(key, id).isPresent()) return;
+        if (store.sampleExists(id, key)) return;
         Instant created = clock.instant().minusSeconds(age * 60L);
         List<String> recipients = IntStream.rangeClosed(1, count)
                 .mapToObj(i -> String.format(Locale.ROOT, "demo-%03d", i)).toList();

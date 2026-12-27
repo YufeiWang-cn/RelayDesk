@@ -120,7 +120,7 @@ export class ApiError extends Error {
   }
 }
 type WriteRequest = { actor: Actor, method?: 'POST' | 'PUT' | 'DELETE', body?: unknown, key?: string }
-export async function request<T>(path: string, write?: WriteRequest): Promise<T> {
+export async function request<T>(path: string, write?: WriteRequest, onHeaders?: (headers: Headers) => void): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
@@ -139,6 +139,7 @@ export async function request<T>(path: string, write?: WriteRequest): Promise<T>
     const data = await response.json().catch(() => undefined)
     if (!response.ok) throw new ApiError(data?.message || '请求失败（' + response.status + '），请稍后重试。', response.status)
     if (data === undefined) throw new ApiError('未收到有效数据，请检查本地服务。', response.status)
+    onHeaders?.(response.headers)
     return data as T
   } catch (err) {
     if (err instanceof ApiError) throw err

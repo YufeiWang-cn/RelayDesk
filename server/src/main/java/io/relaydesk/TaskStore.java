@@ -3,16 +3,20 @@ package io.relaydesk;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaydesk.domain.Task;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Repository;
 
 /** A single row is the consistency boundary for a task, its receipts and its history. */
@@ -23,33 +27,64 @@ class TaskStore {
     record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot) {}
     record DueTask(String id, OffsetDateTime due, long seq) {}
     record Backlog(long dueChecks, long oldestDelayMillis) {}
+    record Listing(List<Task> tasks, int isolatedCount) {}
 
+    private static final String COLUMNS = "task_id, revision, scheduled_at, snapshot";
     private final JdbcClient jdbc;
     private final ObjectMapper json;
+    private final SnapshotIsolation isolation;
 
     TaskStore(JdbcClient jdbc, ObjectMapper json) {
         this.jdbc = jdbc;
         this.json = json;
+        this.isolation = new SnapshotIsolation(json);
     }
 
     List<Task> list() {
-        return jdbc.sql("SELECT snapshot FROM message_task ORDER BY seq DESC")
-                .query((rs, i) -> read(rs.getString(1))).list();
+        return listing().tasks();
     }
 
+    Listing listing() {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task ORDER BY seq DESC").query(rs -> {
+            var tasks = new ArrayList<Task>();
+            int isolated = 0;
+            while (rs.next()) {
+                var result = isolation.read(indexed(rs));
+                if (result.error() == null) tasks.add(result.task());
+                else isolated++;
+            }
+            return new Listing(List.copyOf(tasks), isolated);
+        });
+    }
+
+    boolean sampleExists(String id, String key) {
+        return jdbc.sql("SELECT COUNT(*) FROM message_task WHERE task_id = ? OR request_key = ?")
+                .params(id, key).query(Long.class).single() > 0;
+    }
+
+    private SnapshotIsolation.Check lookup(String id) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task WHERE task_id = ?")
+                .param(id).query((rs, i) -> isolation.read(indexed(rs))).optional()
+                .orElseThrow(() -> new NoSuchElementException("未找到任务，请核对任务编号"));
+    }
+
+    Task checked(String id) {
+        return lookup(id).required();
+    }
+
+    // The worker counts stale revisions as conditional-write conflicts. HTTP callers use checked().
     Task get(String id) {
-        return jdbc.sql("SELECT snapshot FROM message_task WHERE task_id = ?")
-                .param(id).query((rs, i) -> read(rs.getString(1))).optional()
-                .orElseThrow(() -> new NoSuchElementException("未找到任务"));
+        var result = lookup(id);
+        return result.error() == SnapshotIsolation.Code.VERSION_MISMATCH ? result.task() : result.required();
     }
 
     Optional<Saved> replay(String key, String body) {
-        return jdbc.sql("SELECT request_body, snapshot FROM message_task WHERE request_key = ?")
+        return jdbc.sql("SELECT request_body, " + COLUMNS + " FROM message_task WHERE request_key = ?")
                 .param(key).query((rs, i) -> {
                     if (!rs.getString(1).equals(body)) {
                         throw new IllegalStateException("该请求标识已用于其他内容，请重新创建");
                     }
-                    return new Saved(read(rs.getString(2)), false);
+                    return new Saved(isolation.read(indexed(rs)).required(), false);
                 }).optional();
     }
 
@@ -103,22 +138,56 @@ class TaskStore {
                 rs.getObject(2, OffsetDateTime.class), rs.getLong(3))).list();
     }
 
-    // Older rows indexed only the scheduled send. Repair the derived index without rewriting history.
-    List<IndexedTask> indexedTasks() {
-        return jdbc.sql("SELECT task_id, revision, scheduled_at, snapshot FROM message_task")
-                .query((rs, i) -> new IndexedTask(rs.getString(1), rs.getLong(2),
-                        rs.getObject(3, OffsetDateTime.class), rs.getString(4))).list();
+    private static IndexedTask indexed(ResultSet rs) throws SQLException {
+        return new IndexedTask(rs.getString("task_id"), rs.getLong("revision"),
+                rs.getObject("scheduled_at", OffsetDateTime.class), rs.getString("snapshot"));
     }
 
-    void reconcileDueTime(IndexedTask entry) {
-        Task task = read(entry.snapshot());
-        if (!entry.id().equals(task.id()) || entry.revision() != task.version()) {
-            throw new IllegalStateException("任务快照与索引版本不一致");
+    List<IndexedTask> indexedTasks() {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task").query((rs, i) -> indexed(rs)).list();
+    }
+
+    private List<IndexedTask> indexedTasks(List<String> ids) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task WHERE task_id IN (:ids) ORDER BY seq DESC")
+                .param("ids", ids).query((rs, i) -> indexed(rs)).list();
+    }
+
+    // Only re-read known candidates. A GET never repairs the database or advances the worker's queue.
+    SnapshotIsolation.Report diagnostics() {
+        var ids = isolation.knownIds();
+        var items = new ArrayList<SnapshotIsolation.Item>();
+        for (int i = 0; i < ids.size(); i += BATCH_SIZE) {
+            for (var entry : indexedTasks(ids.subList(i, Math.min(i + BATCH_SIZE, ids.size())))) {
+                var error = isolation.inspect(entry).error();
+                if (error != null) items.add(new SnapshotIsolation.Item(entry.id(), error));
+            }
         }
+        return new SnapshotIsolation.Report(items.size(), List.copyOf(items));
+    }
+
+    // Repaired rows may have no due-time index at all, so the normal timer query cannot find them.
+    @Scheduled(initialDelay = 5000, fixedDelay = 5000)
+    void recheckIsolated() {
+        var ids = isolation.nextBatch(BATCH_SIZE);
+        if (ids.isEmpty()) return;
+        for (var entry : indexedTasks(ids)) {
+            var check = isolation.inspect(entry);
+            if (check.error() == null) reconcileDueTime(entry, check.task());
+        }
+    }
+
+    // Older rows indexed only the scheduled send. Repair the derived index without rewriting history.
+    void reconcileDueTime(IndexedTask entry) {
+        reconcileDueTime(entry, isolation.read(entry).required());
+    }
+
+    private void reconcileDueTime(IndexedTask entry, Task task) {
         OffsetDateTime due = dueTime(task);
-        if (Objects.equals(due, entry.due())) return;
-        jdbc.sql("UPDATE message_task SET scheduled_at = ? WHERE task_id = ? AND revision = ?")
-                .params(due, entry.id(), entry.revision()).update();
+        if (Objects.equals(due, entry.due()) ||
+                jdbc.sql("UPDATE message_task SET scheduled_at = ? WHERE task_id = ? AND revision = ?")
+                        .params(due, entry.id(), entry.revision()).update() == 1) {
+            isolation.restored(entry.id());
+        }
     }
 
     private static OffsetDateTime dueTime(Task task) {
@@ -131,14 +200,6 @@ class TaskStore {
             return json.writeValueAsString(value);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("无法写入任务快照", e);
-        }
-    }
-
-    private Task read(String value) {
-        try {
-            return json.readValue(value, Task.class);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("无法读取任务快照", e);
         }
     }
 }

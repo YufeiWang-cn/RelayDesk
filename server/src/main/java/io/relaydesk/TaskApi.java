@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -58,13 +59,21 @@ class TaskApi {
     }
 
     @GetMapping("/tasks")
-    List<Task> tasks() {
-        return store.list();
+    ResponseEntity<List<Task>> tasks() {
+        var result = store.listing();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header("X-Relay-Isolated-Count", Integer.toString(result.isolatedCount()))
+                .body(result.tasks());
+    }
+
+    @GetMapping("/task-diagnostics")
+    ResponseEntity<SnapshotIsolation.Report> diagnostics() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(store.diagnostics());
     }
 
     @GetMapping("/tasks/{id}")
     Task task(@PathVariable String id) {
-        return store.get(id);
+        return store.checked(id);
     }
 
     @PostMapping("/tasks")
@@ -93,7 +102,7 @@ class TaskApi {
     Task edit(@PathVariable String id, @RequestBody EditTask request, @RequestHeader HttpHeaders headers) {
         Actor actor = DemoIdentity.read(headers);
         requireVersion(request.version());
-        Task current = store.get(id);
+        Task current = store.checked(id);
         // A saved draft can outlive its entry in the template catalog.
         Template template = current.templateId().equals(request.templateId()) && request.variables() == null
                 ? new Template(current.templateId(), current.templateId(), current.channel(), current.content())
@@ -127,7 +136,7 @@ class TaskApi {
         if (request.generation() == null || request.generation() < 1) {
             throw new IllegalArgumentException("请提供上次申请的正整数代次");
         }
-        Task previous = store.get(id);
+        Task previous = store.checked(id);
         previous.requireOwner(actor);
         if (previous.generation() == 0) throw new IllegalStateException("普通任务不能重新申请");
 
@@ -138,7 +147,7 @@ class TaskApi {
         String body = store.write(new AttemptRequest(previous.id(), request.version(), request.generation()));
         // An acknowledged attempt stays replayable even after further generations or date expiry.
         return saved(store.replay(key, body).orElseGet(() -> {
-            Task next = previous.reapply(UUID.randomUUID().toString(), store.get(originId),
+            Task next = previous.reapply(UUID.randomUUID().toString(), store.checked(originId),
                     request.version(), request.generation(), clock.instant(), actor);
             return store.insert(key, body, next);
         }));
@@ -147,7 +156,7 @@ class TaskApi {
     private ResponseEntity<Task> derive(String id, SourceVersion request, String prefix, Actor actor,
                                         Function<Task, Task> create) {
         requireVersion(request.version());
-        Task source = store.get(id);
+        Task source = store.checked(id);
         source.requireOwner(actor);
         // HTTP request keys cannot contain a colon. Preserve the existing retry namespace.
         String key = prefix + source.id();
@@ -173,7 +182,7 @@ class TaskApi {
         if (!due.isBefore(SCHEDULE_LIMIT)) {
             throw new IllegalArgumentException("计划发送时间的 UTC 年份不能超过 9999");
         }
-        Task scheduled = store.get(id).schedule(request.version(), due, clock.instant(), actor);
+        Task scheduled = store.checked(id).schedule(request.version(), due, clock.instant(), actor);
         return store.replace(scheduled, request.version());
     }
 
@@ -181,7 +190,7 @@ class TaskApi {
     Task act(@PathVariable String id, @RequestBody ChangeTask request, @RequestHeader HttpHeaders headers) {
         Actor actor = DemoIdentity.read(headers);
         requireVersion(request.version());
-        Task next = store.get(id).apply(request.action(), request.version(), request.noteText(), clock.instant(), actor);
+        Task next = store.checked(id).apply(request.action(), request.version(), request.noteText(), clock.instant(), actor);
         return store.replace(next, request.version());
     }
 

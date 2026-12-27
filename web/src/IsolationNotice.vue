@@ -1,0 +1,62 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { CircleAlert, RefreshCw } from '@lucide/vue'
+import { request } from './relay'
+
+defineProps<{ count: number, loading: boolean }>()
+defineEmits<{ refresh: [] }>()
+const reasons = {
+  UNREADABLE_SNAPSHOT: '任务内容无法读取',
+  ID_MISMATCH: '任务编号不一致',
+  VERSION_MISMATCH: '任务版本不一致',
+}
+interface Item { id: string, code: keyof typeof reasons }
+const items = ref<Item[]>([])
+const failed = ref(false)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+onMounted(async () => {
+  try {
+    const data = await request<{ items: Item[] }>('task-diagnostics')
+    if (!Array.isArray(data?.items) || !data.items.every(item => typeof item?.id === 'string')) throw new Error()
+    if (!disposed) items.value = data.items
+  } catch {
+    if (!disposed) failed.value = true
+  }
+})
+</script>
+
+<template>
+  <section class="isolated" aria-label="任务数据检查">
+    <CircleAlert :size="18" aria-hidden="true"/>
+    <div>
+      <strong role="status">已隔离 {{ count }} 条异常记录</strong>
+      <p>任务列表、关联历史和投递统计可能不完整。请先核对异常编号，避免重复创建或发送。</p>
+      <details>
+        <summary>查看异常编号和恢复方法</summary>
+        <p v-if="failed">暂时无法读取异常明细，请重新检查。</p>
+        <ul v-else-if="items.length">
+          <li v-for="item in items" :key="item.id">
+            <code>{{ item.id }}</code> · {{ reasons[item.code] ?? '记录待检查' }}
+          </li>
+        </ul>
+        <p v-else>尚无可显示的明细，可重新检查最新状态。</p>
+        <p>先停止服务并备份当前数据库，再从可信备份恢复。重启后重新检查。检查不会删除记录或重写正文。</p>
+      </details>
+    </div>
+    <button class="text-btn" :disabled="loading" @click="$emit('refresh')">
+      <RefreshCw :size="15" :class="{ spin: loading }"/>重新检查
+    </button>
+  </section>
+</template>
+
+<style scoped>
+.isolated { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 16px 18px; margin-bottom: 18px;
+  background: #fff8eb; border: 1px solid #f5dfb8; color: #804b15; font-size: 13px; border-radius: 12px }
+.isolated > div { flex: 1 1 260px; min-width: 0 }
+strong { font-size: 14px }
+p, details { margin-top: 6px; line-height: 1.65 }
+summary { cursor: pointer; font-weight: 600 }
+ul { max-height: 160px; overflow: auto; margin: 8px 0; padding-left: 18px; overflow-wrap: anywhere }
+button { margin-left: auto }
+</style>

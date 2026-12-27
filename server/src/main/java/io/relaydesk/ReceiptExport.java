@@ -34,7 +34,7 @@ class ReceiptExport {
     @GetMapping("/api/tasks/{id}/receipts.csv")
     ResponseEntity<byte[]> export(@PathVariable String id, @RequestParam MultiValueMap<String, String> params) {
         String filter = filter(params);
-        Task task = store.get(id);
+        Task task = store.checked(id);
         boolean expired = task.status() == Status.EXPIRED;
         if (!expired && task.status() != Status.COMPLETED) {
             throw new IllegalStateException("仅已完成或已过期的任务可以导出回执");

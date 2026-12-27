@@ -11,6 +11,7 @@ import { applications } from './attempts'
 import { dueForCheck } from './deliveryPolicy'
 import DeliveryInsights from './DeliveryInsights.vue'
 import SchedulerHealth from './SchedulerHealth.vue'
+import IsolationNotice from './IsolationNotice.vue'
 import { useTaskUpdates } from './taskUpdates'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
@@ -25,6 +26,7 @@ const pages = {
 type Page = keyof typeof pages
 type Filter = Stage | 'ALL' | 'AUDIT'
 const tasks = ref<Task[]>([])
+const isolation = ref({ count: 0, read: 0 })
 const actor = ref<Actor>('AUTHOR')
 // The write may have succeeded. Closing a dialog must not unlock an unverified snapshot.
 const unverified = ref(new Set<string>())
@@ -87,9 +89,16 @@ async function load(edit?: Task) {
   loading.value = true
   error.value = ''
   try {
-    const [ts, tm] = await Promise.all([request<Task[]>('tasks'), request<Template[]>('templates')])
+    let isolated = 0
+    const [ts, tm] = await Promise.all([
+      request<Task[]>('tasks', undefined, headers => {
+        isolated = Number(headers.get('X-Relay-Isolated-Count') ?? 0)
+      }),
+      request<Template[]>('templates'),
+    ])
     if (id !== reloadId) return
     if (!Array.isArray(ts) || !ts.every(task => validSnapshot(task))) throw new Error('任务数据不完整，请重试。')
+    isolation.value = { count: isolated, read: id }
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
@@ -265,6 +274,7 @@ onBeforeUnmount(() => {
         <div v-if="error" class="notice error" role="alert">
           <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load()">重试</button>
         </div>
+        <IsolationNotice v-if="isolation.count" :key="isolation.read" :count="isolation.count" :loading="loading" @refresh="load()"/>
         <div v-if="updates.pending.size && !modal" class="notice external-update" role="status">
           其他标签页有任务更新。<button class="text-btn" :disabled="loading" @click="load()">刷新任务列表</button>
         </div>
