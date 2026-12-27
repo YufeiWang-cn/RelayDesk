@@ -157,7 +157,7 @@ class TaskTest {
         assertEquals(List.of(
                 new Receipt("demo-999", DELIVERED),
                 new Receipt("demo-013", BLOCKED),
-                new Receipt("demo-010", FAILED),
+                new Receipt("demo-010", FAILED, "短信网关暂时繁忙"),
                 new Receipt("demo-001", DELIVERED),
                 new Receipt("demo-099", BLOCKED)), completed.receipts());
         assertEquals(draft().receipts(), approved.receipts());

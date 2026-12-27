@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
-import { advanceTask, createDraft } from './actors'
+import { actorHeaders, advanceTask, createDraft } from './actors'
 
 test.use({ timezoneId: 'UTC' })
 
@@ -88,6 +88,72 @@ test('failed verification blocks changes across reopening until a fresh read suc
   await page.unroute('**' + path)
   await verifyAfterClick(refresh)
 })
+
+for (const outcome of ['delayed', 'competing', 'never sent'] as const) {
+  test('an unchanged read keeps a lost schedule locked until a decision · ' + outcome, async ({ page, request }) => {
+    const draft = await createDraft(request, randomUUID(), {
+      title: '排期中断 ' + outcome, templateId: 'arrival', recipients: ['demo-001'],
+    })
+    const task = await advanceTask(request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM')
+    const path = '/api/tasks/' + task.id
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const badge = page.locator('.detail-title .badge')
+    const resume = button('接受当前版本并恢复操作')
+    const refresh = button('重试刷新')
+    const open = button('查看 ' + task.title)
+    const writes: { version: number, scheduledAt: string }[] = []
+    await page.route('**' + path + '/schedule', route => {
+      writes.push(route.request().postDataJSON())
+      return route.abort('failed')
+    })
+    await page.clock.install({ time: new Date('2099-01-01T10:00:00Z') })
+    await page.clock.pauseAt(new Date('2099-01-01T10:01:00Z'))
+    await page.goto('/')
+    await page.getByRole('searchbox').fill(task.id)
+    await open.click()
+    await button('定时发送').click()
+    await button('确认定时发送').click()
+    await expect(page.getByRole('alert')).toContainText('尚未观察到变更')
+    await refresh.click()
+    await expect(refresh).toBeEnabled()
+    await expect(badge).toHaveText('待核对')
+    await expect(button('模拟发送')).toBeDisabled()
+    await expect(resume).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await button('刷新数据').click()
+    await expect(button('刷新数据')).toBeEnabled()
+    await expect(page.locator('tbody .task-stage')).toHaveText('待核对')
+    await open.click()
+    await expect(badge).toHaveText('待核对')
+    await refresh.click()
+    await expect(page.getByRole('alert')).toContainText('尚未观察到变更')
+    await page.clock.runFor(5000)
+    await expect(resume).toBeEnabled()
+    expect(writes).toHaveLength(1)
+    if (outcome === 'delayed') {
+      const late = await request.post(path + '/schedule', { headers: actorHeaders('AUTHOR'), data: writes[0] })
+      expect(late.status()).toBe(200)
+      await refresh.click()
+      await expect(badge).toHaveText('已排期')
+    } else if (outcome === 'competing') {
+      const other = await request.post(path + '/actions', {
+        headers: actorHeaders('ADMIN'), data: { action: 'CANCEL', version: task.version },
+      })
+      expect(other.status()).toBe(200)
+      await resume.click()
+      await expect(badge).toHaveText('已取消')
+      await expect(button('模拟发送')).toHaveCount(0)
+    } else {
+      await resume.click()
+      await expect(badge).toHaveText('待发送')
+      await expect(page.locator('.notice.success')).toContainText('之前的请求仍可能生效')
+      await expect(button('模拟发送')).toBeEnabled()
+      expect(await (await request.get(path)).json()).toEqual(task)
+    }
+    await expect(refresh).toHaveCount(0)
+    expect(writes).toHaveLength(1)
+  })
+}
 
 test('only a valid newer poll clears an uncertain unschedule and shows the delivered receipt', async ({ page }) => {
   const createdAt = '2099-12-30T09:00:00Z'

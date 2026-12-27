@@ -21,7 +21,7 @@
   <text class="key" x="331" y="58">SPRING BOOT · 单个可执行 JAR</text>
   <text x="1092" y="58" text-anchor="end">静态页面与 API 同源</text>
 
-  <!-- The browser reads snapshots and computes the delivery report locally. -->
+  <!-- The browser requests summaries, related tasks and channel reports on demand. -->
   <g transform="translate(24 79)">
     <rect width="209" height="359" rx="14" fill="#252e59" stroke="#5b639e"/>
     <g class="icon" transform="translate(24 24)">
@@ -35,7 +35,7 @@
     <text x="22" y="206">编写消息与名单</text>
     <text x="22" y="243">切换演示身份</text>
     <text x="22" y="280">查询任务和回执</text>
-    <text x="22" y="317">按通道计算送达率</text>
+    <text x="22" y="317">按通道查看名单</text>
   </g>
   <path class="line both" d="M240 146H324"/>
   <text text-anchor="middle" x="282" y="131">HTTP</text>
@@ -44,12 +44,12 @@
   <!-- The API and scheduler share the same domain rules and versioned writes. -->
   <rect x="331" y="79" width="366" height="123" rx="13" fill="#302e65" stroke="#6863bf"/>
   <text class="name" x="353" y="115">HTTP 接口</text>
-  <text x="353" y="148">模板、任务、分组、回执导出</text>
+  <text x="353" y="148">摘要分页、任务详情、投递统计</text>
   <text x="353" y="178">解析演示身份与请求标识</text>
   <rect x="725" y="79" width="366" height="123" rx="13" fill="#302e65" stroke="#6863bf"/>
   <text class="name" x="747" y="115">定时调度</text>
   <text class="code" x="1067" y="115" text-anchor="end">ScheduledDelivery</text>
-  <text x="747" y="148">启动时核对到期索引，按批读取任务</text>
+  <text x="747" y="148">分批核对摘要和排期，处理到期任务</text>
   <text x="747" y="178">每条任务独立检查当前时间</text>
   <path class="line" d="M514 203V237"/>
   <path class="line" d="M908 203V237"/>
@@ -59,11 +59,11 @@
   <text class="name" x="353" y="279">领域规则</text>
   <text class="code" x="670" y="278" text-anchor="end">Java 17</text>
   <text x="353" y="309">状态流转、身份分工、延迟策略</text>
-  <text x="353" y="334">按虚拟编号生成模拟回执</text>
+  <text x="353" y="334">按通道和虚拟编号生成模拟回执</text>
   <text class="name" x="747" y="279">读写快照</text>
   <text class="code" x="1067" y="278" text-anchor="end">JDBC</text>
   <text x="747" y="309">按请求标识查重，按版本更新</text>
-  <text x="747" y="334">分组名单独立维护</text>
+  <text x="747" y="334">同步更新摘要，分组名单独立维护</text>
   <path class="line both" d="M908 361V389"/>
 
   <rect x="331" y="396" width="760" height="47" rx="11" fill="#144147" stroke="#389181"/>

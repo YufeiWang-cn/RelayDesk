@@ -8,9 +8,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -26,6 +28,7 @@ import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -38,6 +41,35 @@ class GroupApiTest {
     private static final List<String> ONE = List.of("demo-001");
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
+    @Autowired JdbcClient jdbc;
+
+    @Test
+    @Transactional
+    void malformedStoredGroupsAreIsolatedWithoutHidingOtherGroupsOrAllowingWrites() throws Exception {
+        var good = read(create("可用分组", ONE), 201, RecipientGroup.class);
+        var broken = read(create("数据异常分组", ONE), 201, RecipientGroup.class);
+        var invalidVersion = read(create("版本异常分组", ONE), 201, RecipientGroup.class);
+        jdbc.sql("UPDATE recipient_group SET members = 'demo-000' WHERE group_id = ?").param(broken.id()).update();
+        jdbc.sql("UPDATE recipient_group SET revision = 0 WHERE group_id = ?").param(invalidVersion.id()).update();
+
+        var listed = mvc.perform(get(GROUPS)).andExpect(header().string("X-Relay-Isolated-Count", "2"))
+                .andExpect(header().string("Cache-Control", "no-store"));
+        assertThat(read(listed, 200, RecipientGroup[].class)).contains(good).doesNotContain(broken, invalidVersion);
+        var single = mvc.perform(get(GROUP, good.id())).andExpect(header().string("Cache-Control", "no-store"));
+        assertThat(read(single, 200, RecipientGroup.class)).isEqualTo(good);
+        error(mvc.perform(get(GROUP, "missing")), 404);
+        error(mvc.perform(get(GROUP, broken.id())), 409);
+        error(mvc.perform(get(GROUP, invalidVersion.id())), 409);
+        error(update(broken, ONE), 409);
+        error(remove(broken), 409);
+        error(create(broken.name(), ONE), 409);
+        error(update(good, List.of("demo-000")), 400);
+        assertThat(read(update(good, List.of("demo-002")), 200, RecipientGroup.class).version()).isEqualTo(2);
+        assertThat(jdbc.sql("UPDATE recipient_group SET members = 'demo-001' WHERE group_id = ? AND members = 'demo-000'")
+                .param(broken.id()).update()).isOne();
+        mvc.perform(get(GROUPS)).andExpect(header().string("X-Relay-Isolated-Count", "1"));
+        assertThat(read(mvc.perform(get(GROUP, broken.id())), 200, RecipientGroup.class)).isEqualTo(broken);
+    }
 
     @Test
     void onlyAuthorsAndAdminsCanMaintainSharedGroups() throws Exception {

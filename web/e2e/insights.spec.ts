@@ -8,7 +8,8 @@ const metric = (page: Page, name: string) => page.locator('[data-metric="' + nam
 // Keep each scenario independent of the other specs sharing this in-memory server.
 async function showReport(page: Page, include: (task: Task) => boolean) {
   await page.route('**/api/tasks', async route => {
-    const response = await route.fetch()
+    // Request the complete legacy fixture explicitly. Do not retain a cursor from a different page.
+    const response = await page.request.get('/api/tasks')
     const tasks: Task[] = await response.json()
     await route.fulfill({ response, json: tasks.filter(include) })
   })

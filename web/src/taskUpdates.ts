@@ -2,7 +2,7 @@ import { onBeforeUnmount, onMounted, reactive } from 'vue'
 import type { Task } from './relay'
 
 // A same-origin notification is only a hint. The receiving tab must read the task from the API.
-export function useTaskUpdates(current: (id: string) => Task | undefined, check: () => void) {
+export function useTaskUpdates(current: (id: string) => Pick<Task, 'id' | 'version'> | undefined, check: () => void) {
   const pending = reactive(new Map<string, number>())
   let channel: BroadcastChannel | undefined
 
@@ -23,7 +23,7 @@ export function useTaskUpdates(current: (id: string) => Task | undefined, check:
   })
   onBeforeUnmount(() => channel?.close())
 
-  function acknowledge(task: Task) {
+  function acknowledge(task: Pick<Task, 'id' | 'version'>) {
     if ((pending.get(task.id) ?? Infinity) <= task.version) pending.delete(task.id)
   }
   function publish(task: Task) {

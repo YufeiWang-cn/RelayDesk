@@ -133,10 +133,48 @@ test('a failed membership check never appends cached recipients', async ({ page,
   await page.locator('#group-select').selectOption((await saved.json()).id)
   const recipients = page.locator('#recipients')
   await recipients.fill('demo-442')
-  await page.route('**/api/groups', route => route.abort('failed'), { times: 1 })
+  await page.route('**/api/groups/*', route => route.abort('failed'), { times: 1 })
   await button(page, '加入名单').click()
   await expect(page.locator('#group-tools [role=alert]')).toContainText('无法核对最新分组')
   await expect(recipients).toHaveValue('demo-442')
   await button(page, '加入名单').click()
   await expect(recipients).toHaveValue('demo-442, demo-441')
+})
+
+test('isolated groups are disclosed, joining checks only the chosen ID and repair restores the group', async ({ page, request }) => {
+  const saved = await request.post('/api/groups', {
+    headers: actorHeaders('AUTHOR'), data: { name: '分组数据核对', recipients: ['demo-551'] },
+  })
+  expect(saved.status()).toBe(201)
+  const group = await saved.json()
+  const path = '/api/groups/' + group.id
+  let listRequests = 0
+  await page.route('**/api/groups', async route => {
+    listRequests++
+    if (listRequests === 1) {
+      return route.fulfill({ json: [group], headers: { 'X-Relay-Isolated-Count': '1' } })
+    }
+    return route.continue()
+  })
+  await openForm(page)
+  const panel = page.locator('#group-tools')
+  const recipients = page.locator('#recipients')
+  await expect(panel).toContainText('已隔离 1 条异常分组')
+  await recipients.fill('demo-552')
+  await button(page, '加入名单').click()
+  await expect(recipients).toHaveValue('demo-552, demo-551')
+  await recipients.fill('demo-553')
+  await page.route('**' + path, route => route.fulfill({ status: 409, json: { message: '分组数据异常' } }), { times: 1 })
+  await button(page, '加入名单').click()
+  await expect(panel.getByRole('alert')).toContainText('数据异常，已隔离')
+  await expect(panel).toContainText('已隔离 2 条异常分组')
+  await expect(panel.locator('.members')).toHaveCount(0)
+  await expect(recipients).toHaveValue('demo-553')
+  expect(listRequests).toBe(1)
+  await button(page, '刷新分组').click()
+  await expect(panel).not.toContainText('已隔离')
+  await page.locator('#group-select').selectOption(group.id)
+  await button(page, '加入名单').click()
+  await expect(recipients).toHaveValue('demo-553, demo-551')
+  expect(listRequests).toBe(2)
 })

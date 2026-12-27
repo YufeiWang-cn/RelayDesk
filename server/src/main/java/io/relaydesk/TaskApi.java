@@ -139,10 +139,8 @@ class TaskApi {
     ResponseEntity<Task> retryDraft(@PathVariable String id, @RequestBody SourceVersion request,
                                     @RequestHeader HttpHeaders headers) {
         Actor actor = DemoIdentity.read(headers);
-        return derive(id, request, RETRY, actor, source -> {
-            requireEventConfirmation(source, headers);
-            return source.retryDraft(UUID.randomUUID().toString(), request.version(), clock.instant(), actor);
-        });
+        return derive(id, request, RETRY, actor, source -> source.retryDraft(
+                UUID.randomUUID().toString(), request.version(), clock.instant(), actor, eventConfirmed(headers)));
     }
 
     @PostMapping("/tasks/{id}/revision")
@@ -172,9 +170,8 @@ class TaskApi {
         String body = store.write(new AttemptRequest(previous.id(), request.version(), request.generation()));
         // An acknowledged attempt stays replayable even after further generations or date expiry.
         return saved(store.replay(key, body).orElseGet(() -> {
-            if (retry) requireEventConfirmation(previous, headers);
             Task next = previous.reapply(UUID.randomUUID().toString(), store.checked(originId),
-                    request.version(), request.generation(), clock.instant(), actor);
+                    request.version(), request.generation(), clock.instant(), actor, eventConfirmed(headers));
             return store.insert(key, body, next);
         }));
     }
@@ -209,8 +206,7 @@ class TaskApi {
             throw new IllegalArgumentException("计划发送时间的 UTC 年份不能超过 9999");
         }
         Task current = store.checked(id);
-        Task scheduled = current.schedule(request.version(), due, clock.instant(), actor);
-        if (current.sourceTaskId() != null) requireEventConfirmation(current, headers);
+        Task scheduled = current.schedule(request.version(), due, clock.instant(), actor, eventConfirmed(headers));
         return store.replace(scheduled, request.version());
     }
 
@@ -219,20 +215,13 @@ class TaskApi {
         Actor actor = DemoIdentity.read(headers);
         requireVersion(request.version());
         Task current = store.checked(id);
-        Task next = current.apply(request.action(), request.version(), request.noteText(), clock.instant(), actor);
-        if (current.sourceTaskId() != null && request.action() == Action.DISPATCH) {
-            requireEventConfirmation(current, headers);
-        }
+        Task next = current.apply(request.action(), request.version(), request.noteText(), clock.instant(), actor,
+                eventConfirmed(headers));
         return store.replace(next, request.version());
     }
 
-    // Historical event messages contain no date. Never invent a deadline or rewrite their content.
-    private static void requireEventConfirmation(Task task, HttpHeaders headers) {
-        if ("event".equals(task.templateId()) && task.templateVersion() == 1
-                && !task.variables().containsKey(Template.EVENT_DATE.key())
-                && !List.of("true").equals(headers.get("X-Relay-Event-Confirmed"))) {
-            throw new IllegalStateException("旧版活动正文没有活动日期，请先人工核对活动仍有效");
-        }
+    private static boolean eventConfirmed(HttpHeaders headers) {
+        return List.of("true").equals(headers.get("X-Relay-Event-Confirmed"));
     }
 
     private static void requireVersion(Long version) {

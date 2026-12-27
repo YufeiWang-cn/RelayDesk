@@ -68,6 +68,12 @@ class LegacyEventApiTest {
                 Map.of("version", approved.version(), "scheduledAt", due.toString()), 200);
         assertThat(scheduled.status()).isEqualTo(SCHEDULED);
         assertThat(scheduled.scheduledAt()).isEqualTo(due);
+        Event schedule = scheduled.events().get(scheduled.events().size() - 1);
+        assertThat(schedule).isEqualTo(new Event(Action.SCHEDULE, scheduled.updatedAt(), due.toString(), AUTHOR, true));
+        Task automatic = scheduled.dispatchDue(due);
+        assertThat(automatic.events().stream().filter(Event::eventConfirmed).map(Event::action))
+                .containsExactly(Action.CREATE, Action.SCHEDULE);
+        assertThat(automatic.events().get(automatic.events().size() - 1).actor()).isEqualTo(SYSTEM);
         Task withdrawn = action(scheduled, AUTHOR, Action.UNSCHEDULE);
         Task done = requireConfirmation(withdrawn, ACTIONS,
                 Map.of("version", withdrawn.version(), "action", "DISPATCH"), 200);
@@ -75,7 +81,13 @@ class LegacyEventApiTest {
         assertThat(done.templateVersion()).isOne();
         assertThat(done.variables()).isEmpty();
         assertThat(done.content()).isEqualTo(TemplateCatalog.EVENT_V1.content());
-        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED), new Receipt("demo-020", FAILED));
+        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED),
+                new Receipt("demo-020", FAILED, "手机号码已停用"));
+        assertThat(done.events().stream().filter(Event::eventConfirmed).map(Event::action))
+                .containsExactly(Action.CREATE, Action.SCHEDULE, Action.DISPATCH);
+        assertThat(done.events().get(done.events().size() - 1))
+                .isEqualTo(new Event(Action.DISPATCH, done.updatedAt(), "", AUTHOR, true));
+        assertThat(source.events()).noneMatch(Event::eventConfirmed);
 
         // Each replay returns its own attempt's latest snapshot, without creating a third attempt.
         assertThat(read(send(AUTHOR, post(RETRY, source.id()), retryBody), 200)).isEqualTo(cancelled);
@@ -108,6 +120,9 @@ class LegacyEventApiTest {
         assertThat(draft.content()).isEqualTo(source.content());
         assertThat(draft.receipts()).containsExactly(new Receipt("demo-010", WAITING), new Receipt("demo-020", WAITING));
         assertThat(draft.events()).extracting(Event::action).containsExactly(Action.CREATE);
+        assertThat(draft.events().get(0).eventConfirmed()).isTrue();
+        assertThat(draft.events().get(0).actor()).isEqualTo(AUTHOR);
+        assertThat(draft.events().get(0).at()).isEqualTo(draft.createdAt());
     }
 
     private Task requireConfirmation(Task task, String path, Object body, int success) throws Exception {

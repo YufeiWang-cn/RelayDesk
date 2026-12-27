@@ -156,11 +156,24 @@ public record Task(
 
     /** Derive a separate draft from the immutable snapshot, never from a client-supplied list. */
     public Task retryDraft(String newId, long expectedVersion, Instant now, Actor actor) {
-        requireVersion(expectedVersion);
-        return retryDraft(newId, 1, null, now, actor);
+        return retryDraft(newId, expectedVersion, now, actor, false);
     }
 
-    private Task retryDraft(String newId, int attempt, String previousId, Instant now, Actor actor) {
+    public Task retryDraft(String newId, long expectedVersion, Instant now, Actor actor, boolean eventConfirmed) {
+        requireVersion(expectedVersion);
+        return retryDraft(newId, 1, null, now, actor, eventConfirmed);
+    }
+
+    // A check applies to this decision only. Never copy it to a new application or another plan.
+    private boolean checkEvent(boolean confirmed) {
+        if (!templateId.equals("event") || templateVersion != 1 || variables.containsKey(Template.EVENT_DATE.key())) {
+            return false;
+        }
+        if (!confirmed) throw new IllegalStateException("旧版活动正文没有活动日期，请先人工核对活动仍有效");
+        return true;
+    }
+
+    private Task retryDraft(String newId, int attempt, String previousId, Instant now, Actor actor, boolean eventConfirmed) {
         if (status != Status.COMPLETED || sourceTaskId != null) {
             throw new IllegalStateException("仅已完成的原任务可以创建重试草稿");
         }
@@ -179,12 +192,17 @@ public record Task(
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
         String note = attempt == 1 ? "仅重试原任务的失败项" : "第 " + attempt + " 次申请重试，仅包含原任务的失败项";
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, note, actor)), id, null, null,
+                now, now, failed, List.of(new Event(Action.CREATE, now, note, actor, checkEvent(eventConfirmed))), id, null, null,
                 templateVersion, variables, attempt, previousId, deliveryPolicy);
     }
 
     /** A later attempt never reopens a terminal row or inherits its approvals or schedule. */
     public Task reapply(String newId, Task origin, long expectedVersion, int expectedGeneration, Instant now, Actor actor) {
+        return reapply(newId, origin, expectedVersion, expectedGeneration, now, actor, false);
+    }
+
+    public Task reapply(String newId, Task origin, long expectedVersion, int expectedGeneration, Instant now, Actor actor,
+                        boolean eventConfirmed) {
         requireOwner(actor);
         requireVersion(expectedVersion);
         if (generation < 1 || generation != expectedGeneration || generation == Integer.MAX_VALUE) {
@@ -205,7 +223,7 @@ public record Task(
         origin.requireOwner(actor);
         if (retry) {
             // Recompute from the completed task, never from client input or a cancelled receipt status.
-            Task next = origin.retryDraft(newId, generation + 1, id, now, actor);
+            Task next = origin.retryDraft(newId, generation + 1, id, now, actor, eventConfirmed);
             if (!next.receipts().stream().map(Receipt::recipient).toList()
                     .equals(receipts.stream().map(Receipt::recipient).toList())) {
                 throw new IllegalStateException("上次重试名单与原任务失败项不一致");
@@ -225,6 +243,10 @@ public record Task(
     }
 
     public Task schedule(long expectedVersion, Instant due, Instant now, Actor actor) {
+        return schedule(expectedVersion, due, now, actor, false);
+    }
+
+    public Task schedule(long expectedVersion, Instant due, Instant now, Actor actor, boolean eventConfirmed) {
         requireVersion(expectedVersion);
         if (status != Status.APPROVED) {
             throw new IllegalStateException("只有已通过复核的待发送任务可以排期");
@@ -237,7 +259,8 @@ public record Task(
         if (expiredAt(due)) {
             throw new IllegalArgumentException("计划时间超出模板日期的 UTC 有效期");
         }
-        Event event = new Event(Action.SCHEDULE, now, due.toString(), actor);
+        Event event = new Event(Action.SCHEDULE, now, due.toString(), actor,
+                sourceTaskId != null && checkEvent(eventConfirmed));
         return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
                 createdAt, now, receipts, append(event), sourceTaskId, revisionOf, due, templateVersion, variables,
                 generation, previousAttemptId, deliveryPolicy);
@@ -284,6 +307,10 @@ public record Task(
     }
 
     public Task apply(Action action, long version, String note, Instant now, Actor actor) {
+        return apply(action, version, note, now, actor, false);
+    }
+
+    public Task apply(Action action, long version, String note, Instant now, Actor actor, boolean eventConfirmed) {
         if (action == null) {
             throw new IllegalArgumentException("请选择操作");
         }
@@ -309,7 +336,8 @@ public record Task(
         if (status == Status.SCHEDULED && deliveryPolicy.overdue(scheduledAt, now)) {
             throw new IllegalStateException("已超过允许延迟，请核对系统处理结果");
         }
-        return transition(action, next, note, now, actor);
+        boolean checked = action == Action.DISPATCH && sourceTaskId != null && checkEvent(eventConfirmed);
+        return transition(action, next, note, now, actor, checked);
     }
 
     private boolean expiredAt(Instant at) {
@@ -323,9 +351,13 @@ public record Task(
     }
 
     private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor) {
-        Event event = Event.forAction(action, now, note, actor);
+        return transition(action, nextStatus, note, now, actor, false);
+    }
+
+    private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor, boolean eventConfirmed) {
+        Event event = Event.forAction(action, now, note, actor, eventConfirmed);
         List<Receipt> nextReceipts = action == Action.DISPATCH
-                ? receipts.stream().map(r -> r.dispatch(sourceTaskId != null)).toList()
+                ? receipts.stream().map(r -> r.dispatch(channel, sourceTaskId != null)).toList()
                 : receipts;
 
         return new Task(id, title, templateId, channel, content, nextStatus, this.version + 1,

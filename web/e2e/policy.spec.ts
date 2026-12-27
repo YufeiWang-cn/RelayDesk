@@ -79,6 +79,38 @@ test('Shanghai scheduling accepts the last UTC second but rejects the next midni
   expect(scheduled.deliveryPolicy).toEqual(task.deliveryPolicy)
 })
 
+test('a late scheduling suggestion leaves time to scan and offers a separate manual confirmation', async ({ page, request }) => {
+  const task = await advanceTask(request, await draft(request, 'event'), 'SUBMIT', 'APPROVE', 'CONFIRM')
+  await page.clock.install({ time: new Date('2099-12-30T23:55:00Z') })
+  await page.clock.pauseAt(new Date('2099-12-30T23:56:00Z'))
+  await open(page, task)
+  await button(page, '定时发送').click()
+  const input = page.locator('#schedule-at')
+  const confirm = button(page, '确认定时发送')
+  await expect(input).toHaveValue('2099-12-31T07:59:30')
+  await expect(confirm).toBeEnabled()
+  await expect(page.locator('.schedule-warning')).toHaveCount(0)
+  await input.fill('2099-12-31T07:59:59')
+  await expect(page.locator('.schedule-warning')).toContainText('调度可能来不及执行')
+  await expect(confirm).toBeEnabled()
+
+  await button(page, '返回').click()
+  await page.clock.fastForward(235_000)
+  await button(page, '定时发送').click()
+  await expect(input).toHaveValue('')
+  await expect(confirm).toBeDisabled()
+  await expect(page.locator('.schedule-warning')).toBeVisible()
+  await input.fill('2099-12-31T07:59:59')
+  await expect(confirm).toBeEnabled()
+  await button(page, '改为立即模拟发送').click()
+  await expect(button(page, '确认模拟发送')).toBeEnabled()
+  await expect(stage(page)).toContainText('待发送')
+  await page.clock.runFor(5000)
+  await expect(button(page, '确认模拟发送')).toBeDisabled()
+  await expect(page.locator('.policy-notice')).toContainText('正文有效期已过')
+  expect(await (await request.get('/api/tasks/' + task.id)).json()).toEqual(task)
+})
+
 // The scheduler runs on the server clock. Feed the browser its results without waiting for real deadlines.
 function transition(task: Task, status: Task['status'], action: string, at: string): Task {
   const system = action === 'EXPIRE' || action === 'HOLD'

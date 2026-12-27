@@ -4,7 +4,7 @@ test('a quarantined task is visible as a warning until a successful recheck', as
   let damaged = true
   let diagnostics = 0
   await page.route('**/api/tasks', async route => {
-    const response = await route.fetch()
+    const response = await page.request.get('/api/tasks')
     const rows = await response.json()
     await route.fulfill({ response, headers: { ...response.headers(), 'x-relay-isolated-count': damaged ? '1' : '0' },
       json: damaged ? rows.filter((t: { id: string }) => t.id !== 'RD-1006') : rows })

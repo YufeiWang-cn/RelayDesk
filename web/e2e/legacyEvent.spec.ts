@@ -19,6 +19,8 @@ test('undated historical event retries need a fresh confirmation for each planne
   expect(created.request().headers()['x-relay-event-confirmed']).toBe('true')
   const draft: Task = await created.json()
   expect(draft.variables).toEqual({})
+  expect(draft.events[0]).toMatchObject({ actor: 'AUTHOR', eventConfirmed: true, at: draft.createdAt })
+  await expect(page.locator('.timeline .event-confirmation')).toHaveText('已人工核对活动仍有效。')
   await advanceTask(request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM')
   await page.reload()
   await page.getByRole('searchbox').fill(draft.id)
@@ -41,8 +43,44 @@ test('undated historical event retries need a fresh confirmation for each planne
   expect(scheduled.status()).toBe(200)
   expect(scheduled.request().headers()['x-relay-event-confirmed']).toBe('true')
   await expect(page.locator('.detail-title')).toContainText('已排期')
+  const plan: Task = await scheduled.json()
+  expect(plan.events.at(-1)).toMatchObject({
+    action: 'SCHEDULE', actor: 'AUTHOR', eventConfirmed: true, at: plan.updatedAt, note: plan.scheduledAt,
+  })
+  await expect(page.locator('.timeline .event-confirmation')).toHaveText([
+    '已人工核对活动仍有效。', '已人工核对活动在计划发送时仍有效。',
+  ])
   await button('取消任务').click()
   await button('确认取消任务').click()
   await button('重新申请').click()
   await expect(button('确认重新申请')).toBeDisabled()
+  await box.check()
+  await button('确认重新申请').click()
+  await expect(page.locator('.attempt-generation')).toHaveText('重试 · 第 2 次申请')
+  await expect(page.locator('.timeline .event-confirmation')).toHaveText('已人工核对活动仍有效。')
+})
+
+test('historical retry snapshots never infer a delivery cause or an activity confirmation', async ({ page }) => {
+  const at = '2025-03-01T10:00:00Z'
+  const history: Task = {
+    id: 'legacy-activity-retry', title: '旧活动的重试记录', channel: 'SMS', templateId: 'event',
+    templateVersion: 1, variables: {}, content: '旧版活动正文。', sourceTaskId: 'legacy-activity',
+    status: 'COMPLETED', version: 5, createdAt: at, updatedAt: at,
+    receipts: [{ recipient: 'demo-020', status: 'FAILED' }],
+    events: [
+      { action: 'CREATE', actor: 'AUTHOR', at, note: '' },
+      { action: 'SUBMIT', actor: 'AUTHOR', at, note: '' },
+      { action: 'APPROVE', actor: 'REVIEWER', at, note: '' },
+      { action: 'CONFIRM', actor: 'VERIFIER', at, note: '' },
+      { action: 'DISPATCH', actor: 'AUTHOR', at, note: '' },
+    ],
+  }
+  await page.route('**/api/tasks', route => route.fulfill({ json: [history] }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '查看 ' + history.title }).click()
+  await expect(page.locator('.failure-reason')).toHaveText('历史回执未记录失败原因')
+  await page.getByRole('button', { name: '操作记录', exact: true }).click()
+  await expect(page.locator('.timeline .event-confirmation')).toHaveText([
+    '历史记录未注明活动时间核对情况。', '历史记录未注明活动时间核对情况。',
+  ])
 })

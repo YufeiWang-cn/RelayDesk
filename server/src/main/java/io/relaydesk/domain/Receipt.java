@@ -1,13 +1,19 @@
 package io.relaydesk.domain;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-public record Receipt(String recipient, ReceiptStatus status) {
+public record Receipt(String recipient, ReceiptStatus status,
+                      @JsonInclude(JsonInclude.Include.NON_NULL) String failureReason) {
     private static final Pattern DEMO_ID = Pattern.compile("demo-[0-9]{3}");
     private static final int MAX_RECIPIENTS = 100;
     private static final Set<String> BLOCKED_IDS = Set.of("demo-013", "demo-099");
+
+    public Receipt(String recipient, ReceiptStatus status) {
+        this(recipient, status, null);
+    }
 
     public Receipt {
         if (recipient == null || !DEMO_ID.matcher(recipient).matches() || recipient.equals("demo-000")) {
@@ -15,6 +21,10 @@ public record Receipt(String recipient, ReceiptStatus status) {
         }
         if (status == null) {
             throw new IllegalArgumentException("回执状态不能为空");
+        }
+        // Historical failures have no recorded cause. Never infer one when loading a snapshot.
+        if (failureReason != null && (status != ReceiptStatus.FAILED || failureReason.isBlank())) {
+            throw new IllegalArgumentException("失败原因与回执状态不一致");
         }
     }
 
@@ -40,13 +50,13 @@ public record Receipt(String recipient, ReceiptStatus status) {
         return status == ReceiptStatus.WAITING ? new Receipt(recipient, ReceiptStatus.NOT_SENT) : this;
     }
 
-    Receipt dispatch(boolean retry) {
+    Receipt dispatch(Channel channel, boolean retry) {
         if (status != ReceiptStatus.WAITING) {
             return this;
         }
-        // A multiple of 10 simulates a transient failure, a multiple of 20 a persistent one.
         int number = Integer.parseInt(recipient.substring("demo-".length()));
-        ReceiptStatus result = number % (retry ? 20 : 10) == 0 ? ReceiptStatus.FAILED : ReceiptStatus.DELIVERED;
-        return new Receipt(recipient, result);
+        String failure = channel.failureReason(number, retry);
+        return failure == null ? new Receipt(recipient, ReceiptStatus.DELIVERED)
+                : new Receipt(recipient, ReceiptStatus.FAILED, failure);
     }
 }

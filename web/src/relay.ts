@@ -59,14 +59,17 @@ export interface Task {
   version: number
   createdAt: string
   updatedAt: string
-  receipts: { recipient: string, status: ReceiptStatus }[]
-  events: { action: string, at: string, note: string, actor?: EventActor }[]
+  receipts: { recipient: string, status: ReceiptStatus, failureReason?: string }[]
+  events: { action: string, at: string, note: string, actor?: EventActor, eventConfirmed?: boolean }[]
 }
 // Never discard a known task or unlock its actions on a partial response.
 export function validSnapshot(task: Task, previous?: Task) {
   return typeof task?.id === 'string' && !!task.id && Number.isSafeInteger(task.version) && task.version > 0 &&
     (!previous || (task.id === previous.id && task.version >= previous.version)) &&
     Object.hasOwn(stages, task.status) && Object.hasOwn(channels, task.channel) &&
+    (task.status === 'SCHEDULED'
+      ? typeof task.scheduledAt === 'string' && Number.isFinite(Date.parse(task.scheduledAt))
+      : task.scheduledAt == null) &&
     typeof task.title === 'string' && typeof task.content === 'string' &&
     Array.isArray(task.events) && task.events.length > 0 && task.events.every(e => typeof e?.action === 'string') &&
     Array.isArray(task.receipts) && task.receipts.length > 0 &&
@@ -111,9 +114,11 @@ export function localTime(iso: string, withSeconds = false) {
 
 export class ApiError extends Error {
   status: number
-  constructor(message: string, status: number) {
+  code?: string
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.status = status
+    this.code = code
   }
   get uncertainWrite() {
     return this.status === 0 || this.status === 408 || this.status >= 500 || (this.status >= 200 && this.status < 300)
@@ -125,7 +130,7 @@ export async function request<T>(path: string, write?: WriteRequest): Promise<T>
 }
 
 type JsonResponse<T> = { data: T, headers: Headers }
-async function fetchJson<T>(path: string, write?: WriteRequest, pageSize?: number): Promise<JsonResponse<T>> {
+export async function fetchJson<T>(path: string, write?: WriteRequest, summary = false): Promise<JsonResponse<T>> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
@@ -133,7 +138,8 @@ async function fetchJson<T>(path: string, write?: WriteRequest, pageSize?: numbe
       method: write ? write.method ?? 'POST' : 'GET',
       headers: {
         Accept: 'application/json',
-        ...(pageSize ? { 'X-Relay-Page-Size': String(pageSize) } : {}),
+        // Older local servers ignore the view header and still honor cursor pagination.
+        ...(summary ? { 'X-Relay-View': 'summary', 'X-Relay-Page-Size': '100' } : {}),
         ...(write ? { 'X-Relay-Actor': write.actor } : {}),
         ...(write?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(write?.key ? { 'Idempotency-Key': write.key } : {}),
@@ -144,7 +150,7 @@ async function fetchJson<T>(path: string, write?: WriteRequest, pageSize?: numbe
       cache: 'no-store',
     })
     const data = await response.json().catch(() => undefined)
-    if (!response.ok) throw new ApiError(data?.message || '请求失败（' + response.status + '），请稍后重试。', response.status)
+    if (!response.ok) throw new ApiError(data?.message || '请求失败（' + response.status + '），请稍后重试。', response.status, data?.code)
     if (data === undefined) throw new ApiError('未收到有效数据，请检查本地服务。', response.status)
     return { data: data as T, headers: response.headers }
   } catch (err) {
@@ -156,10 +162,7 @@ async function fetchJson<T>(path: string, write?: WriteRequest, pageSize?: numbe
 }
 
 type TaskPage = { rows: Task[], next: string | null, skipped: number }
-async function taskPage(before: string | null): Promise<TaskPage> {
-  const limit = 100
-  const path = before === null ? 'tasks' : 'tasks?limit=' + limit + '&before=' + before
-  const { data: rows, headers } = await fetchJson<Task[]>(path, undefined, before === null ? limit : undefined)
+function taskPage(before: string | null, { data: rows, headers }: JsonResponse<Task[]>): TaskPage {
   const next = headers.get('X-Relay-Next-Before')
   const skipped = headers.get('X-Relay-Isolated-Count') ?? '0'
   if (!Array.isArray(rows) || !/^\d+$/.test(skipped) || !Number.isSafeInteger(Number(skipped))) {
@@ -172,13 +175,13 @@ async function taskPage(before: string | null): Promise<TaskPage> {
 }
 
 // Keep the last complete view until every page has arrived, including isolated-only pages.
-export async function readTasks(current: () => boolean) {
+export async function readTasks(current: () => boolean, first: JsonResponse<Task[]>) {
   const tasks: Task[] = []
   const seen = new Set<string>()
   let isolated = 0
   let before: string | null = null
   do {
-    const page: TaskPage = await taskPage(before)
+    const page: TaskPage = taskPage(before, before === null ? first : await fetchJson<Task[]>('tasks?limit=100&before=' + before))
     if (!current()) return
     for (const task of page.rows) {
       if (!validSnapshot(task) || seen.has(task.id)) throw new Error('任务数据不完整，请重试。')

@@ -96,7 +96,7 @@ class TaskApiTest {
                 Action.CREATE, Action.SUBMIT, Action.APPROVE, Action.CONFIRM, Action.DISPATCH);
         assertThat(done.events()).extracting(Event::actor).containsExactly(AUTHOR, AUTHOR, REVIEWER, VERIFIER, AUTHOR);
         assertThat(done.receipts()).containsExactly(new Receipt("demo-001", DELIVERED), new Receipt("demo-013", BLOCKED),
-                new Receipt("demo-010", FAILED), new Receipt("demo-099", BLOCKED));
+                new Receipt("demo-010", FAILED, "短信网关暂时繁忙"), new Receipt("demo-099", BLOCKED));
         error(act(done, "DISPATCH", ""), 409);
         assertThat(detail(draft.id())).isEqualTo(done);
     }
@@ -408,7 +408,8 @@ class TaskApiTest {
         error(act(draft, "DISPATCH", ""), 409);
 
         Task done = complete(draft);
-        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED), new Receipt("demo-020", FAILED));
+        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED),
+                new Receipt("demo-020", FAILED, "手机号码已停用"));
         error(retry(done), 409);
         error(sendAs(ADMIN, post(RETRY_DRAFT, source.id()), Map.of("version", source.version())), 403);
         assertThat(read(retry(source), 200, Task.class)).isEqualTo(done);
@@ -527,7 +528,8 @@ class TaskApiTest {
         assertThat(third.variables()).isEqualTo(source.variables());
         assertThat(third.receipts()).containsExactly(new Receipt("demo-010", WAITING), new Receipt("demo-020", WAITING));
         Task done = complete(third);
-        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED), new Receipt("demo-020", FAILED));
+        assertThat(done.receipts()).containsExactly(new Receipt("demo-010", DELIVERED),
+                new Receipt("demo-020", FAILED, "手机号码已停用"));
         error(reapply(done), 409);
         error(retry(done), 409);
         assertThat(read(retry(source), 200, Task.class)).isEqualTo(cancelled);

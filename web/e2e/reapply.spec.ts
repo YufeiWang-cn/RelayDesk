@@ -128,7 +128,7 @@ test('retries retain their full history but only the delivered attempt counts to
 
   // Isolate this chain from other specs sharing the same in-memory server.
   await page.route('**/api/tasks', async route => {
-    const response = await route.fetch()
+    const response = await page.request.get('/api/tasks')
     const tasks: Task[] = await response.json()
     const chain = tasks.filter(task => task.id === original.id || task.sourceTaskId === original.id)
     expect(chain).toHaveLength(4)
@@ -225,7 +225,7 @@ test('lost reapplication responses reconcile through a list refresh without a se
     await advanceTask(request, await response.json(), 'SUBMIT')
     await route.abort('failed')
   })
-  await page.route('**/api/tasks', route => route.abort('failed'), { times: 1 })
+  await page.route(/\/api\/tasks(?:\?.*)?$/, route => route.abort('failed'), { times: 1 })
   await button(page, '重新申请').click()
   await button(page, '确认重新申请').click()
   const retry = page.getByRole('dialog').getByRole('button', { name: '重试刷新', exact: true })

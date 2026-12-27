@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -25,13 +27,30 @@ import org.springframework.stereotype.Repository;
 class TaskStore {
     static final int BATCH_SIZE = 100;
     record Saved(Task task, boolean created) {}
-    record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot) {}
+    record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot, Projection projection) {}
+    record Projection(String title, String channel, String stage, OffsetDateTime created, int size,
+                      String retryOrigin, String revisionOrigin) {
+        static Projection of(Task task) {
+            return new Projection(task.title(), task.channel().name(), task.status().name(),
+                    task.createdAt().atOffset(ZoneOffset.UTC), task.receipts().size(), task.sourceTaskId(), task.revisionOf());
+        }
+    }
     record DueTask(String id, OffsetDateTime due, long seq) {}
     record Backlog(long dueChecks, long oldestDelayMillis) {}
     record Page(List<Task> tasks, int isolatedCount, Long nextBefore) {}
     private record IndexedPage(List<IndexedTask> rows, Long nextBefore) {}
 
-    private static final String COLUMNS = "task_id, revision, scheduled_at, snapshot";
+    private static final String COLUMNS = """
+            task_id, revision, scheduled_at, snapshot, summary_title, summary_channel, summary_stage,
+            summary_created, summary_size, retry_origin, revision_origin
+            """;
+    // A restart always invalidates the browser's last view, even with an empty database.
+    private final String instance = UUID.randomUUID().toString();
+    private final AtomicLong changes = new AtomicLong();
+
+    String changeToken() {
+        return instance + "-" + changes.get();
+    }
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final SnapshotIsolation isolation;
@@ -103,11 +122,15 @@ class TaskStore {
     }
 
     Saved insert(String key, String body, Task task) {
+        var view = Projection.of(task);
         try {
             jdbc.sql("""
-                    INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """).params(task.id(), key, body, task.version(), write(task), dueTime(task)).update();
+                    INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at,
+                        summary_title, summary_channel, summary_stage, summary_created, summary_size, retry_origin, revision_origin)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """).params(task.id(), key, body, task.version(), write(task), dueTime(task), view.title(),
+                            view.channel(), view.stage(), view.created(), view.size(), view.retryOrigin(), view.revisionOrigin()).update();
+            changes.incrementAndGet();
             return new Saved(task, true);
         } catch (DuplicateKeyException duplicate) {
             // A concurrent request can win the insert after our optimistic lookup.
@@ -123,10 +146,16 @@ class TaskStore {
     }
 
     boolean replaceIfCurrent(Task task, long expectedVersion) {
-        return jdbc.sql("""
-                UPDATE message_task SET revision = ?, snapshot = ?, scheduled_at = ?
+        var view = Projection.of(task);
+        boolean saved = jdbc.sql("""
+                UPDATE message_task SET revision = ?, snapshot = ?, scheduled_at = ?,
+                    summary_title = ?, summary_channel = ?, summary_stage = ?, summary_created = ?,
+                    summary_size = ?, retry_origin = ?, revision_origin = ?
                 WHERE task_id = ? AND revision = ?
-                """).params(task.version(), write(task), dueTime(task), task.id(), expectedVersion).update() == 1;
+                """).params(task.version(), write(task), dueTime(task), view.title(), view.channel(), view.stage(),
+                        view.created(), view.size(), view.retryOrigin(), view.revisionOrigin(), task.id(), expectedVersion).update() == 1;
+        if (saved) changes.incrementAndGet();
+        return saved;
     }
 
     List<String> dueIds(Instant now) {
@@ -154,7 +183,10 @@ class TaskStore {
 
     private static IndexedTask indexed(ResultSet rs) throws SQLException {
         return new IndexedTask(rs.getString("task_id"), rs.getLong("revision"),
-                rs.getObject("scheduled_at", OffsetDateTime.class), rs.getString("snapshot"));
+                rs.getObject("scheduled_at", OffsetDateTime.class), rs.getString("snapshot"),
+                new Projection(rs.getString("summary_title"), rs.getString("summary_channel"), rs.getString("summary_stage"),
+                        rs.getObject("summary_created", OffsetDateTime.class), rs.getInt("summary_size"),
+                        rs.getString("retry_origin"), rs.getString("revision_origin")));
     }
 
     private IndexedPage indexedPage(int limit, Long before) {
@@ -190,6 +222,38 @@ class TaskStore {
                 .param("ids", ids).query((rs, i) -> indexed(rs)).list();
     }
 
+    // Fetch only the current task's origin, siblings and immediate successors, regardless of the list filter.
+    List<Task> family(String id) {
+        Task current = checked(id);
+        String origin = current.sourceTaskId() != null ? current.sourceTaskId() : current.revisionOf();
+        String parent = origin == null ? id : origin;
+        var tasks = new ArrayList<Task>();
+        tasks.add(current);
+        return jdbc.sql("SELECT " + COLUMNS + """
+                FROM message_task WHERE task_id <> ? AND
+                  (task_id = ? OR retry_origin IN (?, ?) OR revision_origin IN (?, ?)) ORDER BY seq
+                """).params(id, parent, id, parent, id, parent).query(rs -> {
+            while (rs.next()) {
+                var result = isolation.read(indexed(rs));
+                if (result.error() == null) tasks.add(result.task());
+            }
+            return List.copyOf(tasks);
+        });
+    }
+
+    // Stream snapshots into the accumulator. Never keep a second copy of the complete history.
+    int forReport(Consumer<Task> accept) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task ORDER BY seq DESC").query(rs -> {
+            int isolated = 0;
+            while (rs.next()) {
+                var result = isolation.read(indexed(rs));
+                if (result.error() == null) accept.accept(result.task());
+                else isolated++;
+            }
+            return isolated;
+        });
+    }
+
     // Only re-read known candidates. A GET never repairs the database or advances the worker's queue.
     SnapshotIsolation.Report diagnostics() {
         var ids = isolation.knownIds();
@@ -211,21 +275,36 @@ class TaskStore {
         for (var entry : indexedTasks(ids)) {
             var check = isolation.inspect(entry);
             if (check.error() == null) reconcileDueTime(entry, check.task());
+            else hideIsolated(entry);
         }
     }
 
     // Older rows indexed only the scheduled send. Repair the derived index without rewriting history.
     void reconcileDueTime(IndexedTask entry) {
-        reconcileDueTime(entry, isolation.read(entry).required());
+        var result = isolation.read(entry);
+        if (result.error() != null) hideIsolated(entry);
+        reconcileDueTime(entry, result.required());
+    }
+
+    private void hideIsolated(IndexedTask entry) {
+        if (entry.projection().stage() != null && jdbc.sql("""
+                UPDATE message_task SET summary_stage = NULL WHERE task_id = ? AND revision = ?
+                """).params(entry.id(), entry.revision()).update() == 1) changes.incrementAndGet();
     }
 
     private void reconcileDueTime(IndexedTask entry, Task task) {
         OffsetDateTime due = dueTime(task);
-        if (Objects.equals(due, entry.due()) ||
-                jdbc.sql("UPDATE message_task SET scheduled_at = ? WHERE task_id = ? AND revision = ?")
-                        .params(due, entry.id(), entry.revision()).update() == 1) {
-            isolation.restored(entry.id());
+        Projection view = Projection.of(task);
+        if (!Objects.equals(due, entry.due()) || !view.equals(entry.projection())) {
+            if (jdbc.sql("""
+                    UPDATE message_task SET scheduled_at = ?, summary_title = ?, summary_channel = ?, summary_stage = ?,
+                        summary_created = ?, summary_size = ?, retry_origin = ?, revision_origin = ?
+                    WHERE task_id = ? AND revision = ?
+                    """).params(due, view.title(), view.channel(), view.stage(), view.created(), view.size(),
+                            view.retryOrigin(), view.revisionOrigin(), entry.id(), entry.revision()).update() != 1) return;
+            changes.incrementAndGet();
         }
+        isolation.restored(entry.id());
     }
 
     private static OffsetDateTime dueTime(Task task) {

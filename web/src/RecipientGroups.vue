@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw, Users } from '@lucide/vue'
-import { ApiError, hasVisibleText, recipientStats, request, type Group } from './relay'
+import { ApiError, fetchJson, hasVisibleText, recipientStats, request, type Group } from './relay'
 import { canCreate, type Actor } from './actors'
 
 const props = defineProps<{ entries: string[], disabled: boolean, actor: Actor }>()
@@ -10,6 +10,7 @@ const open = ref(false)
 const busy = ref(false)
 const ready = ref(false)
 const groups = ref<Group[]>([])
+const isolatedCount = ref(0)
 const selectedId = ref('')
 const selected = computed(() => groups.value.find(g => g.id === selectedId.value))
 const name = ref('')
@@ -31,7 +32,13 @@ async function load(preserveError = false) {
   busy.value = true
   ready.value = false
   try {
-    groups.value = await request<Group[]>('groups')
+    const { data, headers } = await fetchJson<Group[]>('groups')
+    const count = headers.get('X-Relay-Isolated-Count') ?? '0'
+    if (!Array.isArray(data) || !/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) {
+      throw new Error('分组数据不完整，请重新加载。')
+    }
+    groups.value = data
+    isolatedCount.value = Number(count)
     if (!selected.value) selectedId.value = preserveError || selectedId.value ? '' : groups.value[0]?.id ?? ''
     ready.value = true
   } catch (e) {
@@ -56,20 +63,28 @@ async function append(reviewed: boolean) {
   }
   busy.value = true
   reviewMembers.value = false
-  let latest: Group | undefined
+  let latest: Group
   try {
-    groups.value = await request<Group[]>('groups')
-    latest = groups.value.find(g => g.id === group.id)
-    if (!latest) {
-      selectedId.value = ''
-      error.value = '「' + group.name + '」已删除，当前名单未更改。'
-      return
+    latest = await request<Group>('groups/' + encodeURIComponent(group.id))
+    if (latest?.id !== group.id || !Number.isSafeInteger(latest.version) || latest.version < 1 ||
+        typeof latest.name !== 'string' || !Array.isArray(latest.recipients) || !latest.recipients.length ||
+        recipientStats(latest.recipients).problem) {
+      throw new Error('分组数据不完整，请刷新后重试。')
     }
-    if (latest.version !== group.version) {
+    groups.value = groups.value.map(item => item.id === group.id ? latest : item)
+    if (latest.version !== group.version || latest.name !== group.name ||
+        latest.recipients.join(',') !== group.recipients.join(',')) {
       reviewMembers.value = true
       return
     }
   } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
+      groups.value = groups.value.filter(item => item.id !== group.id)
+      selectedId.value = ''
+      if (e.status === 409) isolatedCount.value++
+      error.value = '「' + group.name + '」' + (e.status === 404 ? '已删除' : '数据异常，已隔离') + '，当前名单未更改。'
+      return
+    }
     error.value = '无法核对最新分组，当前名单未更改。' + (e as Error).message
     return
   } finally { busy.value = false }
@@ -159,6 +174,7 @@ async function applyChange() {
     <div v-show="open" id="group-tools">
       <p v-if="busy && !ready" role="status">正在加载分组…</p>
       <template v-else-if="ready">
+        <p v-if="isolatedCount" role="status" class="remove">已隔离 {{ isolatedCount }} 条异常分组。其余分组仍可使用，请核对本地数据，修复后刷新分组。</p>
         <fieldset :disabled="disabled || locked">
           <div class="group-row" v-if="groups.length">
             <select id="group-select" aria-label="选择分组" v-model="selectedId" @change="clearNotice">
@@ -169,7 +185,7 @@ async function applyChange() {
             </select>
             <button type="button" class="btn" :disabled="!selected" @click="append(false)">加入名单</button>
           </div>
-          <p v-else>暂无分组，可将当前收件人保存为常用分组。</p>
+          <p v-else-if="!isolatedCount">暂无分组，可将当前收件人保存为常用分组。</p>
           <template v-if="selected">
             <p class="members">{{ selected.recipients.join('、') }}</p>
             <div class="group-actions">

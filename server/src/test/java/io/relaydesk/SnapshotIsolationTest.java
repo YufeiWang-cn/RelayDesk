@@ -1,13 +1,17 @@
 package io.relaydesk;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Action;
 import io.relaydesk.domain.Task;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -21,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import static io.relaydesk.domain.Actor.*;
 import static io.relaydesk.domain.Status.COMPLETED;
+import static io.relaydesk.domain.Status.EXPIRED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -96,6 +101,59 @@ class SnapshotIsolationTest {
                 .andExpect(jsonPath("$[2].id").value("RD-1006"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"event,eventDate,deadline", "survey,deadline,eventDate"})
+    void datedSnapshotsMustRetainTheirOwnCalendarFieldEvenWhenNotYetScheduled(
+            String template, String key, String other) throws Exception {
+        Instant start = Instant.parse("2099-01-03T23:59:30Z");
+        Task draft = Task.create("dated-" + template, "日期恢复", TemplateCatalog.require(template),
+                List.of("demo-010"), start, AUTHOR, Map.of(key, "2099-01-03"));
+        store.insert(draft.id(), "{}", draft);
+        ObjectNode stored = json.valueToTree(draft);
+        for (var variables : List.of(Map.of(), Map.of(other, "2099-01-03"), Map.of(key, "2099-02-29"),
+                Map.of(key, "+10000-01-01"), Map.of(key, "2099-01-03", other, "2099-01-04"))) {
+            stored.set("variables", json.valueToTree(variables));
+            jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(stored.toString(), draft.id()).update();
+            mvc.perform(get("/api/tasks/{id}", draft.id())).andExpect(status().isConflict());
+        }
+        // V1 samples with no date are legitimate, including snapshots predating the version field.
+        String oldId = template.equals("event") ? "RD-1003" : "RD-1002";
+        ObjectNode legacy = (ObjectNode) json.readTree(snapshot(oldId));
+        legacy.remove(List.of("templateVersion", "variables"));
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(legacy.toString(), oldId).update();
+        assertThat(store.checked(oldId).templateVersion()).isOne();
+        assertThat(store.checked(oldId).variables()).isEmpty();
+    }
+
+    @Test
+    void recoveringAMissingV2DateAfterMidnightExpiresTheTaskWithoutDispatching() throws Exception {
+        Instant midnight = Instant.parse("2099-01-04T00:00:00Z");
+        Instant start = midnight.minusSeconds(30);
+        Task task = Task.create("lost-date", "活动确认", TemplateCatalog.require("event"), List.of("demo-001"),
+                        start, AUTHOR, Map.of("eventDate", "2099-01-03"))
+                .apply(Action.SUBMIT, 1, "", start, AUTHOR)
+                .apply(Action.APPROVE, 2, "", start, REVIEWER)
+                .apply(Action.CONFIRM, 3, "", start, VERIFIER)
+                .schedule(4, midnight.minusSeconds(1), start, AUTHOR);
+        store.insert(task.id(), "{}", task);
+        ObjectNode damaged = json.valueToTree(task);
+        damaged.remove("variables");
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(damaged.toString(), task.id()).update();
+        var worker = new ScheduledDelivery(store, Clock.fixed(midnight, ZoneOffset.UTC));
+        worker.run(null);
+        worker.tick();
+        assertThat(worker.snapshot().readFailures()).isOne();
+        assertThat(snapshot(task.id())).isEqualTo(damaged.toString());
+        assertThat(store.diagnostics().items()).contains(
+                new SnapshotIsolation.Item(task.id(), SnapshotIsolation.Code.UNREADABLE_SNAPSHOT));
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(store.write(task), task.id()).update();
+        store.recheckIsolated();
+        worker.tick();
+        assertThat(store.checked(task.id()).status()).isEqualTo(EXPIRED);
+        assertThat(worker.snapshot().dispatched()).isZero();
+        assertThat(worker.snapshot().expired()).isOne();
+    }
+
     @Test
     void indexMismatchesCannotRedirectWritesLeakCsvOrReplayAnotherTask() throws Exception {
         var creation = new TaskApi.CreateTask("模拟草稿", "arrival", List.of("demo-007"), null);
@@ -120,6 +178,29 @@ class SnapshotIsolationTest {
                 .contentType(APPLICATION_JSON).content(store.write(creation))).andExpect(status().isConflict());
         assertThat(snapshot("RD-1008")).isEqualTo(other);
         assertThat(snapshot("draft")).isEqualTo(other);
+    }
+
+    @Test
+    void isolatedCreationIsDistinguishableFromKeyConflictAndReplaysAfterRecovery() throws Exception {
+        String key = "retained-key";
+        String body = store.write(new TaskApi.CreateTask("待核对草稿", "arrival", List.of("demo-007"), null));
+        var saved = mvc.perform(post("/api/tasks").header("X-Relay-Actor", "AUTHOR").header("Idempotency-Key", key)
+                        .contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsByteArray();
+        Task task = json.readValue(saved, Task.class);
+        String original = snapshot(task.id());
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(BROKEN, task.id()).update();
+        mvc.perform(post("/api/tasks").header("X-Relay-Actor", "AUTHOR").header("Idempotency-Key", key)
+                        .contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("TASK_ISOLATED"));
+        mvc.perform(post("/api/tasks").header("X-Relay-Actor", "AUTHOR").header("Idempotency-Key", key)
+                        .contentType(APPLICATION_JSON).content(body.replace("demo-007", "demo-008")))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").doesNotExist());
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(original, task.id()).update();
+        mvc.perform(post("/api/tasks").header("X-Relay-Actor", "AUTHOR").header("Idempotency-Key", key)
+                        .contentType(APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(task.id()));
+        assertThat(store.list().stream().filter(t -> t.title().equals(task.title())).toList()).containsExactly(task);
     }
 
     @Test

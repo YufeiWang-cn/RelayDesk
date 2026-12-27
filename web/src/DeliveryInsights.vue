@@ -1,14 +1,71 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ChevronRight, CircleCheck, Inbox, Info, RotateCcw } from '@lucide/vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { ChevronRight, CircleCheck, Download, Inbox, Info, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
-import { deliveryReport } from './deliveryReport'
-import { channels, type Channel, type Task } from './relay'
+import { deliveryReport, outstandingCsv, type Report } from './deliveryReport'
+import { channels, localTime, request, type Channel, type Task } from './relay'
 
-const props = defineProps<{ tasks: Task[] }>()
+const props = defineProps<{ tasks: Task[], remote: boolean, revision: number, isolated: number }>()
 const emit = defineEmits<{ open: [id: string] }>()
 const selected = ref<Channel | 'ALL'>('ALL')
-const report = computed(() => deliveryReport(props.tasks, selected.value))
+const serverReport = shallowRef<Report>()
+const pending = ref(false)
+const reportError = ref('')
+const exportError = ref('')
+const expanded = ref('')
+// A completed message can become ineligible for retry at midnight without any task write.
+const utcDay = ref(Math.floor(Date.now() / 86_400_000))
+let midnight: number
+function updateDay() {
+  window.clearTimeout(midnight)
+  const now = Date.now()
+  utcDay.value = Math.floor(now / 86_400_000)
+  midnight = window.setTimeout(updateDay, (utcDay.value + 1) * 86_400_000 - now)
+}
+updateDay()
+document.addEventListener('visibilitychange', updateDay)
+onBeforeUnmount(() => {
+  window.clearTimeout(midnight)
+  document.removeEventListener('visibilitychange', updateDay)
+})
+const report = computed(() => props.remote ? serverReport.value ?? deliveryReport([]) :
+  deliveryReport(props.tasks, selected.value, props.isolated, utcDay.value))
+watch([selected, () => props.revision, () => props.remote, utcDay], async ([channel], previous, onCleanup) => {
+  reportError.value = exportError.value = ''
+  if (channel !== previous?.[0]) {
+    expanded.value = ''
+    serverReport.value = undefined
+  }
+  if (!props.remote) { pending.value = false; return }
+  let stale = false
+  onCleanup(() => { stale = true })
+  pending.value = true
+  try {
+    const result = await request<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
+    if (stale) return
+    if (!result?.total || !result.retry || !result.expired || !Array.isArray(result.channels) ||
+      !Array.isArray(result.unresolved) || result.unresolved.some(row => row.recipients?.length !== row.remaining) ||
+      result.unresolved.reduce((sum, row) => sum + row.remaining, 0) !== result.total.remaining) {
+      throw new Error('投递统计与明细不一致，请刷新核对。')
+    }
+    serverReport.value = result
+  } catch (e) {
+    if (!stale) reportError.value = (e as Error).message
+  } finally { if (!stale) pending.value = false }
+}, { immediate: true })
+
+function downloadRemaining() {
+  exportError.value = ''
+  try {
+    const file = new Blob([outstandingCsv(report.value)], { type: 'text/csv;charset=utf-8' })
+    const link = document.createElement('a')
+    const url = URL.createObjectURL(file)
+    link.href = url
+    link.download = 'relaydesk-remaining-' + selected.value + '.csv'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (e) { exportError.value = (e as Error).message }
+}
 const total = computed(() => report.value.total)
 const retry = computed(() => report.value.retry)
 const expired = computed(() => report.value.expired)
@@ -39,7 +96,9 @@ const emptyTitle = computed(() => {
 </script>
 
 <template>
-  <div class="delivery-insights">
+  <div v-if="reportError" class="notice error" role="alert">未能更新分析。{{ reportError }} 请点击顶栏刷新数据。</div>
+  <div v-if="remote && !serverReport && pending" class="empty" role="status">正在核对投递结果…</div>
+  <div v-if="!remote || serverReport" class="delivery-insights" :aria-busy="pending">
     <div class="overview">
       <section class="summary board" aria-label="送达概览" aria-live="polite">
         <div class="section-title">
@@ -113,14 +172,18 @@ const emptyTitle = computed(() => {
 
     <p class="method">
       <Info :size="15" aria-hidden="true"/>
-      <span>按已完成的首发任务统计人次，修订计入首发，同一收件人在不同任务中分别计数。送达率为首次送达与重试恢复之和除以首发尝试，拦截不计入分母。重试恢复仅匹配同通道的首发失败项，按原任务和完整收件人编号去重。</span>
+      <span>按已完成的首发任务统计人次，修订计入首发，同一收件人在不同任务中分别计数。送达率为首次送达与重试恢复之和除以首发尝试，拦截不计入分母。重试恢复仅匹配同通道的首发失败项，按原任务和完整收件人编号去重。通道差异来自演练规则和名单，使用 demo-991 至 demo-993 可对比各通道的模拟失败原因。</span>
     </p>
 
     <section class="unresolved task-list board" aria-label="仍未送达的任务">
-      <div class="section-title">
+      <div class="section-title remaining-title">
         <h2>仍未送达的任务</h2>
         <span>{{ report.unresolved.length }} 个任务 · {{ total.remaining }} 人次</span>
+        <button v-if="total.remaining" type="button" class="btn" :disabled="pending || !!reportError || !!report.isolated || !!isolated"
+          @click="downloadRemaining"><Download :size="15"/>导出未送达名单</button>
       </div>
+      <p v-if="report.isolated || isolated" class="expiry-method">有异常记录待核对，汇总名单可能不完整，暂时无法导出。</p>
+      <p v-else-if="exportError" class="notice error" role="alert">{{ exportError }}</p>
       <template v-if="report.unresolved.length">
         <div class="row-layout columns" aria-hidden="true">
           <span>首发任务</span><span>首发失败</span><span>重试恢复</span><span>仍未送达</span><span>操作</span>
@@ -136,10 +199,20 @@ const emptyTitle = computed(() => {
             </div>
             <span><small>首发失败</small>{{ entry.failed }}</span>
             <span><small>重试恢复</small>{{ entry.recovered }}</span>
-            <span class="outstanding"><small>仍未送达</small>{{ entry.remaining }}</span>
+            <span class="outstanding"><small>仍未送达</small>
+              <button type="button" class="show-members" :aria-label="'查看未送达名单 ' + entry.task.title"
+                :aria-expanded="expanded === entry.task.id" @click="expanded = expanded === entry.task.id ? '' : entry.task.id">
+                {{ entry.remaining }} 人 <ChevronRight :size="14"/>
+              </button>
+            </span>
             <button type="button" class="text-btn" :aria-label="'查看原任务 ' + entry.task.title" @click="emit('open', entry.task.id)">
               查看原任务 <ChevronRight :size="15"/>
             </button>
+            <div v-if="expanded === entry.task.id" class="remaining-members">
+              <strong>{{ entry.followUp }}</strong>
+              <p>最近实际投递编号 {{ entry.lastDeliveryId }} · 统计于 {{ localTime(report.observedAt, true) }}</p>
+              <code v-for="(id, i) of entry.recipients" :key="i">{{ id }}</code>
+            </div>
           </li>
         </ul>
       </template>
@@ -334,7 +407,14 @@ dl, dd, ul { margin: 0; padding: 0 }
 .task-row > span small { display: none }
 .outstanding { color: var(--red); font-weight: 630 }
 .task-row .text-btn { justify-self: end; min-height: 38px }
-.task-row .text-btn::after { position: absolute; inset: 0; content: '' }
+.expired-row .text-btn::after { position: absolute; inset: 0; content: '' }
+.remaining-title { flex-wrap: wrap }
+.remaining-title .btn { font-size: 12px; min-height: 34px }
+.show-members { display: inline-flex; gap: 2px; align-items: center; padding: 8px 0; background: none; color: var(--red); font-weight: 630 }
+.show-members[aria-expanded=true] svg { transform: rotate(90deg) }
+.remaining-members { grid-column: 1/-1; text-align: left; padding: 12px; margin-bottom: 12px; background: #f5f7fc; border-radius: 8px; overflow-wrap: anywhere }
+.remaining-members p { font-size: 12px; margin: 4px 0 }
+.remaining-members code { display: inline-block; padding: 3px 8px; background: white; margin: 4px 6px 0 0; font-size: 12px; border-radius: 4px }
 .state { padding: 32px 16px 42px; text-align: center; border-top: 1px solid var(--line) }
 .state svg { color: #8c99b4 }
 .state .complete { color: #119d7d }

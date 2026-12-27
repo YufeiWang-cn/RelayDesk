@@ -57,7 +57,7 @@ class FileRecoveryTest {
         try (Connection db = DriverManager.getConnection(url)) {
             ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
             var groups = new GroupStore(JdbcClient.create(new SingleConnectionDataSource(db, true)));
-            assertThat(groups.list()).containsExactly(group);
+            assertThat(groups.listing()).isEqualTo(new GroupStore.Listing(List.of(group), 0));
         }
     }
 
@@ -193,7 +193,7 @@ class FileRecoveryTest {
                 assertThat(update.executeUpdate()).isEqualTo(TaskStore.BATCH_SIZE);
             }
             var worker = new ScheduledDelivery(store, Clock.fixed(now, ZoneOffset.UTC));
-            worker.tick();
+            ScheduledDeliveryTest.runOneBatch(worker);
             assertThat(store.get(LAST_TIMER).status()).isEqualTo(SCHEDULED);
             worker.tick();
             assertThat(store.get(LAST_TIMER).status()).isEqualTo(COMPLETED);
@@ -211,7 +211,7 @@ class FileRecoveryTest {
             ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
             TaskStore store = store(db);
             scheduleOneMoreThanAFullBatch(store, due);
-            new ScheduledDelivery(store, Clock.fixed(due, ZoneOffset.UTC)).tick();
+            ScheduledDeliveryTest.runOneBatch(new ScheduledDelivery(store, Clock.fixed(due, ZoneOffset.UTC)));
             completed = store.list().stream().filter(task -> task.status() == COMPLETED).toList();
             assertThat(completed).hasSize(TaskStore.BATCH_SIZE);
             remaining = store.get(LAST_TIMER);

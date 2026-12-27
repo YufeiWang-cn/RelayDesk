@@ -101,6 +101,52 @@ class TaskPageTest {
     }
 
     @Test
+    void summaryPagesDoNotDecodeHistoryAndOneFamilyRequestReadsOnlyTheCurrentRecord() {
+        seedRange(1, ROWS);
+        Clock clock = Clock.fixed(DUE.minusSeconds(1), ZoneOffset.UTC);
+        new ScheduledDelivery(store, clock).run(null);
+        assertThat(mapper.reads).isEqualTo(ROWS);
+        var api = new WorkbenchApi(store, jdbc, clock);
+        var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
+        var first = api.page(params).getBody();
+        assertThat(first.total()).isEqualTo(ROWS);
+        assertThat(first.rows()).hasSize(8);
+        assertThat(first.rows().get(0).id()).isEqualTo("timer-1000");
+        params.set("page", "125");
+        var last = api.page(params).getBody();
+        assertThat(last.rows().get(7).id()).isEqualTo("timer-1");
+        assertThat(mapper.reads).isEqualTo(ROWS);
+        assertThat(api.family("timer-1").getBody()).extracting(Task::id).containsExactly("timer-1");
+        assertThat(mapper.reads).isEqualTo(ROWS + 1);
+    }
+
+    @Test
+    void aFailedSummaryBackfillIsRetriedEvenWhenThereIsNoTimerToRepair() {
+        seedRange(2, 2);
+        sql.execute("ALTER TABLE message_task ADD CONSTRAINT block_backfill CHECK (summary_stage IS NULL)");
+        Clock clock = Clock.fixed(DUE, ZoneOffset.UTC);
+        var worker = new ScheduledDelivery(store, clock);
+        worker.run(null);
+        assertThat(worker.snapshot().restoreFailures()).isOne();
+        var api = new WorkbenchApi(store, jdbc, clock);
+        var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
+        var before = api.page(params).getBody();
+        assertThat(before.rows()).isEmpty();
+        assertThat(before.isolated()).isOne();
+
+        sql.execute("ALTER TABLE message_task DROP CONSTRAINT block_backfill");
+        store.recheckIsolated();
+        var after = api.page(params).getBody();
+        assertThat(after.token()).isNotEqualTo(before.token());
+        assertThat(after.isolated()).isZero();
+        assertThat(after.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("timer-2");
+        assertThat(store.checked("timer-2").version()).isOne();
+        int reads = mapper.reads;
+        store.recheckIsolated();
+        assertThat(mapper.reads).isEqualTo(reads);
+    }
+
+    @Test
     void fullyIsolatedAndPartiallyIsolatedPagesAdvanceByPhysicalRow() {
         seedRange(1, 6);
         sql.update("UPDATE message_task SET snapshot = 'null' WHERE seq >= ?", seq(5));

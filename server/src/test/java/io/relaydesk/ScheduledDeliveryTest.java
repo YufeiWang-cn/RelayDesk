@@ -8,6 +8,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,6 +65,81 @@ class ScheduledDeliveryTest {
 
     enum CancelAt { BEFORE_READ, BEFORE_CONDITIONAL_WRITE }
 
+    // Simulate a slow first batch without sleeping so other work can interleave at the budget boundary.
+    static void runOneBatch(ScheduledDelivery worker) {
+        var timer = new AtomicLong();
+        worker.drain(() -> timer.getAndAdd(TimeUnit.SECONDS.toNanos(1)));
+    }
+
+    @Test
+    void backlogNearExpiryCanFinishThreeBatchesWithoutWaitingBetweenPages() {
+        scheduleTimers("extra-", TaskStore.BATCH_SIZE, DUE);
+        now = DUE.plusSeconds(297);
+        var worker = new ScheduledDelivery(client, clock);
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().dispatched()).isEqualTo(2 * TaskStore.BATCH_SIZE + 1);
+        assertThat(worker.snapshot().maxDispatchDelayMillis()).isEqualTo(297_000);
+        assertThat(client.backlog(now).dueChecks()).isZero();
+        now = DUE.plusSeconds(301);
+        worker.tick();
+        assertThat(worker.snapshot().expired()).isZero();
+        assertThat(client.list()).allMatch(task -> task.status() == COMPLETED && task.version() == 6);
+    }
+
+    @Test
+    void fastBacklogYieldsAfterTheBatchLimitAndResumesPastAConflict() {
+        int capacity = TaskStore.BATCH_SIZE * ScheduledDelivery.MAX_BATCHES_PER_TICK;
+        scheduleTimers("overflow-", capacity - TaskStore.BATCH_SIZE, DUE);
+        Task first = client.get(FIRST);
+        jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE task_id = ?").param(FIRST).update();
+        var worker = new ScheduledDelivery(client, clock);
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().dispatched()).isEqualTo(capacity - 1);
+        assertThat(worker.snapshot().conflicts()).isOne();
+        assertThat(client.backlog(now).dueChecks()).isEqualTo(2);
+        jdbc.sql("UPDATE message_task SET revision = ? WHERE task_id = ?").params(first.version(), FIRST).update();
+        worker.drain(() -> 0L);
+        assertThat(client.get(FIRST)).isEqualTo(first);
+        assertThat(client.backlog(now).dueChecks()).isOne();
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().dispatched()).isEqualTo(capacity + 1);
+        assertThat(client.backlog(now).dueChecks()).isZero();
+    }
+
+    @Test
+    void failureOnTheSecondPageStopsTheBurstAndKeepsTheOriginalCursor() {
+        var worker = new ScheduledDelivery(new TaskStore(jdbc, json) {
+            int scans;
+            @Override List<DueTask> dueBatch(Instant through, DueTask after) {
+                if (++scans == 2) throw new IllegalStateException("模拟后续扫描中断");
+                if (scans == 3) {
+                    assertThat(through).isEqualTo(DUE);
+                    assertThat(after.id()).isEqualTo("timer-" + BATCH_SIZE);
+                }
+                return super.dueBatch(through, after);
+            }
+        }, clock);
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().scanFailures()).isOne();
+        assertThat(client.get(LAST).status()).isEqualTo(SCHEDULED);
+        now = DUE.plusSeconds(2);
+        worker.drain(() -> 0L);
+        assertThat(client.get(LAST).status()).isEqualTo(COMPLETED);
+        assertThat(worker.snapshot().dispatched()).isEqualTo(TaskStore.BATCH_SIZE + 1);
+    }
+
+    @Test
+    void exactPageOfBadRowsIsRetriedOnlyOncePerTick() {
+        Task last = client.get(LAST);
+        client.replace(last.apply(Action.CANCEL, last.version(), "", now, AUTHOR), last.version());
+        jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE task_id <> ?").param(LAST).update();
+        var worker = new ScheduledDelivery(client, clock);
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().conflicts()).isEqualTo(TaskStore.BATCH_SIZE);
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().conflicts()).isEqualTo(2 * TaskStore.BATCH_SIZE);
+    }
+
     @ParameterizedTest
     @EnumSource(CancelAt.class)
     void cancellationAfterSelectionCannotPushTheNextTaskPastItsDeadline(CancelAt point) {
@@ -88,7 +165,7 @@ class ScheduledDeliveryTest {
             }
         }, clock);
 
-        worker.tick();
+        runOneBatch(worker);
         assertThat(client.get(FIRST)).isEqualTo(cancelled);
         assertThat(client.get(LAST)).isEqualTo(last);
         assertThat(client.list()).filteredOn(task -> task.status() == COMPLETED).hasSize(TaskStore.BATCH_SIZE - 1);
@@ -121,7 +198,7 @@ class ScheduledDeliveryTest {
         assertThat(api.health().worker().lastScanAt()).isNull();
         assertThat(client.backlog(DUE.minusNanos(1)).dueChecks()).isZero();
         assertThat(api.health().dueChecks()).isEqualTo(101);
-        worker.tick();
+        runOneBatch(worker);
         now = DUE.plusSeconds(2);
         worker.tick();
         var delayed = api.health();
@@ -145,7 +222,7 @@ class ScheduledDeliveryTest {
         Task first = client.get(FIRST);
         jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE task_id = ?").param(FIRST).update();
         var worker = new ScheduledDelivery(client, clock);
-        worker.tick();
+        runOneBatch(worker);
         assertThat(client.get(FIRST)).isEqualTo(first);
         assertThat(client.get(LAST).status()).isEqualTo(SCHEDULED);
         jdbc.sql("UPDATE message_task SET revision = ? WHERE task_id = ?").params(first.version(), FIRST).update();
@@ -159,7 +236,7 @@ class ScheduledDeliveryTest {
 
         now = DUE.plusSeconds(4);
         scheduleTimers("latest-", 1, now);
-        worker.tick();
+        runOneBatch(worker);
         assertThat(client.get(FIRST)).isEqualTo(first.dispatchDue(now));
         assertThat(client.list()).filteredOn(task -> task.status() == SCHEDULED)
                 .extracting(Task::id).containsExactly("latest-1");
@@ -179,7 +256,7 @@ class ScheduledDeliveryTest {
         jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE seq BETWEEN 2 AND ?")
                 .param(TaskStore.BATCH_SIZE).update();
         assertThat(client.backlog(now).dueChecks()).isEqualTo(101);
-        worker.tick();
+        runOneBatch(worker);
         assertThat(client.get(LAST).status()).isEqualTo(SCHEDULED);
         assertThat(worker.snapshot().readFailures()).isOne();
         assertThat(worker.snapshot().conflicts()).isEqualTo(TaskStore.BATCH_SIZE - 1);

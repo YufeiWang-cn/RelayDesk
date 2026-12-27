@@ -59,6 +59,43 @@ async function loseFirstCreate(page: Page) {
   return attempts
 }
 
+test('a temporarily isolated draft keeps its request key until the same task is readable again', async ({ page, request }) => {
+  const title = '重放时隔离 ' + randomUUID()
+  const keys: string[] = []
+  const ids: string[] = []
+  const check = page.getByRole('button', { name: '核对旧请求', exact: true })
+  await page.route('**/api/tasks', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    keys.push(route.request().headers()['idempotency-key'])
+    if (keys.length === 2) {
+      return route.fulfill({ status: 409, json: { code: 'TASK_ISOLATED', message: '任务快照异常，已隔离。' } })
+    }
+    const response = await route.fetch()
+    ids.push((await response.json()).id)
+    if (keys.length === 1) {
+      expect(response.status()).toBe(201)
+      return route.abort('failed')
+    }
+    expect(response.status()).toBe(200)
+    return route.fulfill({ response })
+  })
+  await page.goto('/')
+  await submitDraft(page, title)
+  await expect(check).toBeEnabled()
+  await check.click()
+  await expect(page.getByRole('alert')).toContainText('已保留原请求标识')
+  await expect(check).toBeEnabled()
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).toContain(keys[0])
+  await page.reload()
+  await submitDraft(page, title)
+  await expect(page.locator('.detail .task-id')).toHaveText(ids[0])
+  expect(ids).toEqual([ids[0], ids[0]])
+  expect(keys).toEqual([keys[0], keys[0], keys[0]])
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(keys[0])
+  const all: Task[] = await (await request.get('/api/tasks')).json()
+  expect(all.filter(t => t.title === title).map(t => t.id)).toEqual([ids[0]])
+})
+
 test('a pending create belongs to the identity that lost the response', async ({ page }) => {
   const attempts = await loseFirstCreate(page)
   const title = '同内容不同创建人'

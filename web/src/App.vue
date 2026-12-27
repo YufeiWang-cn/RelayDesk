@@ -16,7 +16,9 @@ import { useTaskUpdates } from './taskUpdates'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
-import { channelIds, channels, localTime, readTasks, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
+import { channelIds, channels, localTime, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
+
+import { asSummary, listPath, pageSize, readFamily, readWorkbench, type Filter, type Overview } from './workbench'
 
 const pages = {
   tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
@@ -24,13 +26,25 @@ const pages = {
   insights: { title: '投递分析', description: '核对首发、重试恢复和过期未投递记录。' },
 }
 type Page = keyof typeof pages
-type Filter = Stage | 'ALL' | 'AUDIT'
+const overview = shallowRef<Overview>()
+const reportRevision = ref(0)
+const listDirty = ref(false)
 // Snapshots are replaced as a unit. Avoid deeply observing historical events and receipts.
 const tasks = shallowRef<Task[]>([])
 const isolation = ref({ count: 0, read: 0 })
 const actor = ref<Actor>('AUTHOR')
 // The write may have succeeded. Closing a dialog must not unlock an unverified snapshot.
-const unverified = ref(new Set<string>())
+const unverified = shallowRef(new Map<string, Task>())
+function markUnverified(id: string) {
+  const snapshot = tasks.value.find(t => t.id === id)
+  if (snapshot) unverified.value = new Map(unverified.value).set(id, snapshot)
+}
+function verified(id: string) {
+  if (!unverified.value.has(id)) return
+  const rest = new Map(unverified.value)
+  rest.delete(id)
+  unverified.value = rest
+}
 const templates = ref<Template[]>([])
 const page = ref<Page>('tasks')
 const showMenu = ref(false)
@@ -52,7 +66,6 @@ const channel = ref<Channel | 'ALL'>('ALL')
 const stage = ref<Filter>('ALL')
 const query = ref('')
 const currentPage = ref(1)
-const pageSize = 8
 const loading = ref(false)
 const ready = ref(false)
 const error = ref('')
@@ -60,10 +73,10 @@ const title = computed(() => pages[page.value].title)
 const counts = computed(() => {
   const list = tasks.value
   return [
-    { label: '全部任务', id: 'ALL', count: list.length, icon: Layers },
-    { label: '待审核', id: 'AUDIT', count: list.filter(t => t.status === 'PENDING' || t.status === 'REVIEW').length, icon: ClipboardCheck },
-    { label: '待发送', id: 'APPROVED', count: list.filter(t => t.status === 'APPROVED').length, icon: Send },
-    { label: '已完成', id: 'COMPLETED', count: list.filter(t => t.status === 'COMPLETED').length, icon: CircleCheck },
+    { label: '全部任务', id: 'ALL', count: overview.value?.all ?? list.length, icon: Layers },
+    { label: '待审核', id: 'AUDIT', count: overview.value?.audit ?? list.filter(t => t.status === 'PENDING' || t.status === 'REVIEW').length, icon: ClipboardCheck },
+    { label: '待发送', id: 'APPROVED', count: overview.value?.approved ?? list.filter(t => t.status === 'APPROVED').length, icon: Send },
+    { label: '已完成', id: 'COMPLETED', count: overview.value?.completed ?? list.filter(t => t.status === 'COMPLETED').length, icon: CircleCheck },
   ] as const
 })
 const keyword = computed(() => query.value.trim().toLowerCase())
@@ -72,45 +85,89 @@ const filtered = computed(() => tasks.value.filter(t =>
   (stage.value === 'ALL' || stage.value === t.status ||
     (stage.value === 'AUDIT' && (t.status === 'PENDING' || t.status === 'REVIEW'))) &&
   (!keyword.value || (t.title + ' ' + t.id).toLowerCase().includes(keyword.value))))
-const numPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
-const rows = computed(() => filtered.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const totalRows = computed(() => overview.value?.total ?? filtered.value.length)
+const numPages = computed(() => Math.max(1, Math.ceil(totalRows.value / pageSize)))
+const rows = computed(() => overview.value?.rows ??
+  filtered.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize).map(asSummary))
 const filteredTemplates = computed(() => templates.value.filter(t =>
   (channel.value === 'ALL' || channel.value === t.channel) &&
   (t.name + ' ' + t.content).toLowerCase().includes(keyword.value)))
 const hasFilters = computed(() => !!query.value || stage.value !== 'ALL' || channel.value !== 'ALL')
 watch([query, channel, stage], () => { currentPage.value = 1 })
-watch(numPages, n => { currentPage.value = Math.min(currentPage.value, n) })
+watch(numPages, n => { if (!overview.value) currentPage.value = Math.min(currentPage.value, n) })
+const listRequest = computed(() => listPath(currentPage.value, channel.value, stage.value, query.value))
+const shownPath = ref('')
+const changingFilter = computed(() => !!overview.value && listRequest.value !== shownPath.value)
+watch([listRequest, page], ([path, current]) => {
+  if (current === 'tasks' && !modal.value && overview.value && (path !== shownPath.value || loading.value)) load(undefined, true)
+})
+watch(modal, (active, previous) => {
+  if (!active && previous && overview.value && (listDirty.value || listRequest.value !== shownPath.value)) load(undefined, true)
+})
 watch(title, name => { document.title = name + ' · RelayDesk' })
 
 let reloadId = 0
-const updates = useTaskUpdates(id => tasks.value.find(task => task.id === id), checkDueTasks)
-async function load(edit?: Task) {
-  if (edit) unverified.value.add(edit.id)
+let opening = 0
+const detailPanel = ref<InstanceType<typeof TaskDetails>>()
+// A late link response must never reopen a closed panel or replace a new input/decision.
+watch([modal, listRequest, () => detailPanel.value?.hasPendingAction], () => { ++opening }, { flush: 'sync' })
+const updates = useTaskUpdates(id => tasks.value.find(task => task.id === id) ?? overview.value?.rows.find(row => row.id === id), checkDueTasks)
+
+async function load(edit?: Task, background = false) {
+  if (edit) markUnverified(edit.id)
   const id = ++reloadId
+  const path = listRequest.value
   loading.value = true
   error.value = ''
   try {
     const [listing, tm] = await Promise.all([
-      readTasks(() => id === reloadId && loading.value),
-      request<Template[]>('templates'),
+      readWorkbench(path, () => id === reloadId && loading.value),
+      background ? templates.value : request<Template[]>('templates'),
     ])
     if (id !== reloadId || !listing) return
-    const { tasks: ts, isolated } = listing
+    const { isolated, overview: next } = listing
+    // Filters may have changed while discovering whether the server supports summaries.
+    if (next && path !== listRequest.value) {
+      templates.value = tm
+      return load(undefined, true)
+    }
+    // Keep an open editor's original input. Only replace the snapshots behind the panel.
+    const active = modal.value === 'details' || modal.value === 'edit' ? detail.value : undefined
+    const ts = next && active ? await readFamily(active.id, active.version) : listing.tasks
+    if (id !== reloadId) return
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
-    // A disconnected edit may have committed. Broadcast only a version confirmed by this read.
-    for (const task of ts) {
-      const prior = unverified.value.has(task.id) && tasks.value.find(t => t.id === task.id)
-      if (prior && task.version > prior.version) updates.publish(task)
-      else updates.acknowledge(task)
+    const confirmed: Task[] = []
+    for (const [key, prior] of unverified.value) {
+      let fresh = ts.find(t => t.id === key)
+      // A summary alone cannot establish that all receipts were durably recorded.
+      if (!fresh && next?.rows.some(row => row.id === key && row.version > prior.version)) {
+        const candidate = await request<Task>('tasks/' + encodeURIComponent(key))
+        if (validSnapshot(candidate, prior)) fresh = candidate
+      }
+      if (fresh && fresh.version > prior.version) confirmed.push(fresh)
     }
+    if (id !== reloadId) return
+    for (const fresh of confirmed) {
+      updates.publish(fresh)
+      verified(fresh.id)
+    }
+    for (const task of ts) updates.acknowledge(task)
+    if (next) {
+      for (const row of next.rows) updates.acknowledge(row)
+      // A full summary refresh also includes new records outside the current filter.
+      if (!background) updates.pending.clear()
+      currentPage.value = next.page
+      shownPath.value = listPath(next.page, channel.value, stage.value, query.value)
+    }
+    overview.value = next
+    listDirty.value = false
     isolation.value = { count: isolated, read: id }
     tasks.value = ts
-    if (edit) unverified.value.delete(edit.id)
-    else unverified.value.clear()
     templates.value = tm
     ready.value = true
+    reportRevision.value++
     if (modal.value === 'details' && !detail.value) {
       modal.value = null
       error.value = '找不到该任务，列表已更新。'
@@ -122,6 +179,7 @@ async function load(edit?: Task) {
   }
 }
 function navigate(next: Page, ch: Channel | 'ALL' = 'ALL', status: Filter = 'ALL') {
+  ++opening
   showMenu.value = false
   page.value = next
   stage.value = status
@@ -129,18 +187,41 @@ function navigate(next: Page, ch: Channel | 'ALL' = 'ALL', status: Filter = 'ALL
   query.value = ''
   currentPage.value = 1
 }
-function openTask(id: string) {
+async function openTask(id: string) {
+  const ticket = ++opening
+  error.value = ''
+  if (overview.value) {
+    const pending = unverified.value.get(id)
+    if (pending) {
+      if (!tasks.value.some(t => t.id === id)) tasks.value = [pending]
+    } else {
+      const known = overview.value.rows.find(row => row.id === id)
+      try {
+        const family = await readFamily(id, known?.version)
+        if (ticket !== opening) return
+        ++reloadId
+        loading.value = false
+        tasks.value = family
+        family.forEach(updates.acknowledge)
+        if (known && known.version !== family[0]?.version) listDirty.value = true
+      } catch (e) {
+        if (ticket === opening) error.value = (e as Error).message
+        return
+      }
+    }
+  }
   taskId.value = id
   modal.value = 'details'
 }
 function newTask(id = '') {
+  ++opening
   if (!canCreate(actor.value)) return
   templateId.value = id
   modal.value = 'new'
 }
 function closeForm() {
   if (modal.value === 'edit' && detail.value) {
-    openTask(detail.value.id)
+    modal.value = 'details'
     return
   }
   if (modal.value === 'edit') error.value = '找不到该任务，列表已更新。'
@@ -148,10 +229,10 @@ function closeForm() {
 }
 function edited(task: Task) {
   save(task)
-  openTask(task.id)
+  modal.value = 'details'
 }
 function save(task: Task, created = false) {
-  unverified.value.delete(task.id)
+  verified(task.id)
   ++reloadId
   loading.value = false
   const idx = tasks.value.findIndex(t => t.id === task.id)
@@ -159,7 +240,8 @@ function save(task: Task, created = false) {
   replaceSnapshot(idx, task)
   if (created) {
     navigate('tasks')
-    openTask(task.id)
+    taskId.value = task.id
+    modal.value = 'details'
   }
 }
 function replaceSnapshot(index: number, task: Task) {
@@ -167,8 +249,12 @@ function replaceSnapshot(index: number, task: Task) {
   if (index < 0) next.unshift(task)
   else next[index] = task
   tasks.value = next
+  if (overview.value) {
+    listDirty.value = true
+    reportRevision.value++
+    overview.value = { ...overview.value, rows: overview.value.rows.map(row => row.id === task.id ? asSummary(task) : row) }
+  }
 }
-const detailPanel = ref<InstanceType<typeof TaskDetails>>()
 const nextCheck = new WeakMap<Task, number>()
 let pollTimer: number | undefined
 let polling = false
@@ -181,7 +267,18 @@ watch(() => [modal.value, detailPanel.value?.hasPendingAction, loading.value], (
   if (updates.pending.size) checkDueTasks()
 }, { flush: 'post' })
 async function checkDueTasks() {
-  if (polling) return
+  if (polling || loading.value || document.hidden) return
+  if (overview.value && !modal.value && page.value !== 'templates') {
+    polling = true
+    const id = reloadId
+    try {
+      const { token } = await request<{ token: string }>('task-changes')
+      if (id === reloadId && !modal.value && token !== overview.value?.token) await load(undefined, true)
+    } catch {
+      // Keep the last complete page on a temporary outage. The next interval will retry.
+    } finally { polling = false }
+    return
+  }
   const now = Date.now()
   const due = tasks.value.filter(task => (dueForCheck(task, now) || (updates.pending.has(task.id) && !unverified.value.has(task.id)))
     && (nextCheck.get(task) ?? 0) <= now && canCheck(task))
@@ -199,7 +296,7 @@ async function checkDueTasks() {
         if (generation !== reloadId || index < 0 || !canCheck(task)) return
         if (validSnapshot(fresh, task) && fresh.version > task.version) {
           replaceSnapshot(index, fresh)
-          unverified.value.delete(task.id)
+          verified(task.id)
           updates.acknowledge(fresh)
         }
       } catch {
@@ -215,6 +312,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   ++reloadId
+  ++opening
   window.clearInterval(pollTimer)
   document.removeEventListener('visibilitychange', checkDueTasks)
 })
@@ -290,7 +388,8 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-if="page === 'insights'">
-          <DeliveryInsights v-if="ready" :tasks="tasks" @open="openTask"/>
+          <DeliveryInsights v-if="ready" :tasks="tasks" :remote="!!overview" :revision="reportRevision"
+            :isolated="isolation.count" @open="openTask"/>
           <div v-else-if="loading" class="empty"><RefreshCw class="spin"/><strong>正在加载</strong></div>
           <SchedulerHealth/>
         </template>
@@ -313,9 +412,9 @@ onBeforeUnmount(() => {
               </select>
             </div>
           </header>
-          <div class="empty" v-if="!ready || !(page === 'tasks' ? filtered : filteredTemplates).length">
+          <div class="empty" v-if="!ready || (page === 'tasks' && changingFilter) || !(page === 'tasks' ? rows : filteredTemplates).length">
             <RefreshCw class="spin" v-if="loading"/><Inbox v-else/>
-            <strong>{{ loading ? '正在加载' : !ready ? '数据暂不可用' : hasFilters ? '没有符合条件的结果' : page === 'tasks' ? '暂无群发任务' : '暂无可用模板' }}</strong>
+            <strong>{{ loading ? '正在加载' : !ready || (page === 'tasks' && changingFilter) ? '数据暂不可用' : hasFilters ? '没有符合条件的结果' : page === 'tasks' ? '暂无群发任务' : '暂无可用模板' }}</strong>
             <button v-if="ready && hasFilters" class="text-btn" @click="navigate(page)">清空筛选</button>
             <button v-else-if="ready && page === 'tasks' && templates.length && canCreate(actor)" class="text-btn" @click="newTask()">创建第一条任务</button>
           </div>
@@ -331,7 +430,7 @@ onBeforeUnmount(() => {
                     <small :title="task.id">{{ task.id }}</small>
                   </td>
                   <td class="task-channel"><ChannelIcon :channel="task.channel"/>{{ channels[task.channel].name }}</td>
-                  <td class="task-count">{{ task.receipts.length }} <span>人</span></td>
+                  <td class="task-count">{{ task.recipientCount }} <span>人</span></td>
                   <td class="task-stage">
                     <span v-if="unverified.has(task.id)" class="badge PENDING">待核对</span>
                     <span v-else :class="['badge',task.status]">{{ stages[task.status] }}</span>
@@ -348,7 +447,7 @@ onBeforeUnmount(() => {
               </tbody>
             </table>
             <footer class="paging">
-              <span>共 {{ filtered.length }} 条</span>
+              <span>共 {{ totalRows }} 条</span>
               <button class="icon-btn" :disabled="currentPage === 1" aria-label="上一页" @click="currentPage--"><ChevronLeft/></button>
               <b>{{ currentPage }} / {{ numPages }}</b>
               <button class="icon-btn" :disabled="currentPage === numPages" aria-label="下一页" @click="currentPage++"><ChevronRight/></button>
@@ -377,7 +476,7 @@ onBeforeUnmount(() => {
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
       :external-update="updates.pending.has(detail.id)"
       :previous-version="previousVersion" :revision-task="revisionTask" :attempts="attempts"
-      :unverified="unverified.has(detail.id)" @uncertain="unverified.add($event)"
+      :unverified="unverified.has(detail.id)" @uncertain="markUnverified"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
@@ -387,7 +486,7 @@ onBeforeUnmount(() => {
         <h3>从草稿到回执</h3>
         <p>保存草稿后，可继续编辑。确认提交初审后，分别确认初审与复核结果。两次审核都可以填写意见并驳回。复核通过后还需选择模拟发送或定时发送。</p>
         <h3>定时发送</h3>
-        <p>复核通过后可选择本机未来时间。服务每 2 秒检查到期任务，重启后同样按任务的延迟策略处理。延迟未超过上限时仍可自动投递，也可在投递前撤销定时。</p>
+        <p>复核通过后可选择本机未来时间。服务每轮检查后等待 2 秒，有积压时一轮最多处理 5 批，重启后同样按任务的延迟策略处理。延迟未超过上限时仍可自动投递，也可在投递前撤销定时。</p>
         <h3>超时与人工确认</h3>
         <p>超过最大延迟后不能撤销定时。系统按任务策略将其标记为「已过期」或「待人工确认」，并清除排期。只有创建该任务的身份能恢复待发送，之后还需手动模拟发送或重新排期。创建人和管理员也可取消待人工确认的任务。</p>
         <h3>正文有效期</h3>
@@ -400,11 +499,12 @@ onBeforeUnmount(() => {
         <h3>虚拟收件人</h3>
         <p>每次可输入 1 至 100 项，编号范围为 demo-001 至 demo-999。重复编号会自动合并。</p>
         <h3>模拟结果</h3>
-        <p>demo-013 和 demo-099 会被拦截。首次投递时，尾号为 0 的编号模拟发送失败，其余编号模拟送达。所有通道均不会向外部发送消息。</p>
+        <p>demo-013 和 demo-099 会被拦截。尾号为 0 的编号首次投递失败。另有三个通道演练编号，其他编号首次送达。所有通道均不会向外部发送消息。</p>
+        <p>用 demo-991、demo-992、demo-993 比较通道。短信依次为临时失败、送达、持续失败，邮件依次为持续失败、临时失败、送达，RCS 依次为送达、持续失败、临时失败。</p>
         <h3>投递分析与回执</h3>
         <p>投递分析分别统计已完成的首发与重试。过期任务单独列出，未投递和拦截人次均不进入送达率。打开已完成或已过期任务的「收件人与回执」，可按当前筛选导出 CSV。过期记录时间为系统处理时间（UTC）。</p>
         <h3>重试失败项</h3>
-        <p>重试仅面向原任务发送失败的收件人。实际重试投递一次后不能再次重试。编号末两位能被 20 整除的仍会失败，其余模拟恢复送达。</p>
+        <p>重试仅面向原任务发送失败的收件人。实际重试投递一次后不能再次重试。临时失败会恢复，持续失败和编号能被 20 整除的仍会失败。</p>
         <h3>重新申请</h3>
         <p>尚未投递的重试被驳回或取消后，创建人可重新申请，沿用原文和失败名单。模板日期已过时无法重新申请重试。</p>
         <p>已取消的修订可保留修改重新申请。已驳回的修订则从该版本继续修订。新草稿都要重新提交初审。原件会打开最新申请，可在详情中查看历次申请。</p>

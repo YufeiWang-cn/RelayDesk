@@ -158,7 +158,12 @@ async function submit(recover = false) {
   } catch (e) {
     error.value = (e as Error).message
     if (pending) {
-      if (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409)) {
+      if (e instanceof ApiError && e.status === 409 && e.code === 'TASK_ISOLATED') {
+        // The key already belongs to a saved task. Reuse it even after a reload or another Create click.
+        recoveryKey.value = pending.key
+        error.value += ' 已保留原请求标识，请在恢复后点击「核对旧请求」。' +
+          (pending.persisted ? '' : '浏览器无法暂存请求，请勿刷新页面。')
+      } else if (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409)) {
         finishDraftRequest(pending)
         recoveryKey.value = ''
       } else {

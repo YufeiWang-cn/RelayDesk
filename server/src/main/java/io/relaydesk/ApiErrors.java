@@ -28,6 +28,14 @@ class ApiErrors {
         return new Problem("请求内容或字段类型有误");
     }
 
+    record IsolatedProblem(String message, String code) {}
+
+    @ExceptionHandler(SnapshotIsolation.IsolatedTask.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    IsolatedProblem isolated(SnapshotIsolation.IsolatedTask e) {
+        return new IsolatedProblem(e.getMessage(), "TASK_ISOLATED");
+    }
+
     @ExceptionHandler(IllegalStateException.class)
     @ResponseStatus(HttpStatus.CONFLICT)
     Problem conflict(IllegalStateException e) {

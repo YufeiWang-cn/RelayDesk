@@ -58,7 +58,8 @@ test('an unconfirmed edit keeps its input and blocks submission until the saved 
     expect(response.status()).toBe(200)
     await route.abort('failed')
   })
-  await page.route('**/api/tasks', route => {
+  const collection = /\/api\/tasks(?:\?.*)?$/
+  await page.route(collection, route => {
     if (route.request().method() !== 'GET') return route.continue()
     failedReads++
     return route.abort('failed')
@@ -85,7 +86,7 @@ test('an unconfirmed edit keeps its input and blocks submission until the saved 
   await expect(detail).toHaveCount(0)
   await open.click()
   await expectLocked()
-  await page.unroute('**/api/tasks')
+  await page.unroute(collection)
 
   const [response] = await Promise.all([
     page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === path),

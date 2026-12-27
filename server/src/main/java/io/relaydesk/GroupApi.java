@@ -4,6 +4,7 @@ import io.relaydesk.domain.Actor;
 import io.relaydesk.domain.RecipientGroup;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -22,8 +23,16 @@ class GroupApi {
     }
 
     @GetMapping
-    List<RecipientGroup> list() {
-        return store.list();
+    ResponseEntity<List<RecipientGroup>> list() {
+        var result = store.listing();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header("X-Relay-Isolated-Count", Integer.toString(result.isolatedCount()))
+                .body(result.groups());
+    }
+
+    @GetMapping("/{id}")
+    ResponseEntity<RecipientGroup> group(@PathVariable String id) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(store.get(id));
     }
 
     @PostMapping
