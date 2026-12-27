@@ -123,6 +123,43 @@ test('a lost create survives closing and reloading, without deduplicating new re
   await expect(page.locator('tbody tr')).toHaveCount(2)
 })
 
+test('an open draft form revalidates the selected date at UTC midnight without losing input', async ({ page }) => {
+  await page.clock.install({ time: new Date('2099-01-02T23:59:00Z') })
+  await page.goto('/')
+  await page.getByRole('button', { name: '新建任务', exact: true }).click()
+  await page.locator('#template').selectOption('event')
+  await page.locator('#title').fill('活动跨日验证')
+  await page.locator('#recipients').fill('demo-207')
+  const date = page.locator('#template-date')
+  const create = page.getByRole('button', { name: '创建草稿', exact: true })
+  const validUntil = page.locator('#new-task .valid-until')
+  const problem = page.locator('#new-task [role=alert]')
+  await date.fill('2099-01-02')
+  await page.clock.pauseAt(new Date('2099-01-02T23:59:59.999Z'))
+  await expect(create).toBeEnabled()
+  await expect(validUntil).toContainText('2099-01-02 23:59:59 UTC')
+
+  await page.clock.runFor(1)
+  await expect(create).toBeDisabled()
+  await expect(problem).toContainText('活动日期不能早于今天（UTC）')
+  await expect(validUntil).toHaveCount(0)
+  await expect(date).toHaveValue('2099-01-02')
+  await expect(page.locator('#title')).toHaveValue('活动跨日验证')
+  await expect(page.locator('#recipients')).toHaveValue('demo-207')
+
+  await date.fill('2099-01-03')
+  await expect(problem).toHaveCount(0)
+  await expect(page.locator('#new-task')).toContainText('可选日期从 2099-01-03（UTC）起')
+  await expect(validUntil).toContainText('2099-01-03 23:59:59 UTC')
+  await expect(create).toBeEnabled()
+
+  // A submit may be the first event after the system clock jumps.
+  await page.clock.setSystemTime(new Date('2099-01-04T00:00:01Z'))
+  await page.locator('#new-task').evaluate(form => (form as HTMLFormElement).requestSubmit())
+  await expect(problem).toContainText('活动日期不能早于今天（UTC）')
+  await expect(create).toBeDisabled()
+})
+
 test('a lost V2 survey can be reconciled after UTC midnight only for the original date', async ({ page }) => {
   const attempts = await loseFirstCreate(page)
   const deadline = '2099-01-02'
@@ -146,7 +183,12 @@ test('a lost V2 survey can be reconciled after UTC midnight only for the origina
   expect(attempts[0].status).toBe(201)
   expect(attempts[0].key).toBeTruthy()
 
+  // Simulate resuming a suspended tab before its delayed timer has run.
   await page.clock.setFixedTime(new Date('2099-01-03T00:00:01Z'))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(create).toBeDisabled()
+  await expect(check).toBeEnabled()
+  await expect(page.locator('#new-task .valid-until')).toHaveCount(0)
   await page.reload()
   await fillSurvey()
   await expect(create).toBeDisabled()
@@ -171,6 +213,26 @@ test('a lost V2 survey can be reconciled after UTC midnight only for the origina
   expect(attempts).toHaveLength(2)
   expect(attempts[1]).toEqual({ ...attempts[0], status: 200 })
   expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(attempts[0].key)
+
+  // Editing other fields is allowed when preserving the expired snapshot.
+  await page.getByRole('button', { name: '编辑草稿', exact: true }).click()
+  await expect(date).toHaveValue(deadline)
+  await expect(page.locator('#new-task .preview')).toContainText('原稿日期已过')
+  await expect(page.locator('#new-task .valid-until')).toHaveCount(0)
+  await page.locator('#title').fill('过期原稿更名')
+  const save = page.getByRole('button', { name: '保存修改', exact: true })
+  await expect(save).toBeEnabled()
+  await date.fill('2099-01-01')
+  await expect(save).toBeDisabled()
+  await date.fill(deadline)
+  await expect(save).toBeEnabled()
+  const [edit] = await Promise.all([
+    page.waitForRequest('**/api/tasks/' + attempts[0].id + '/edit'),
+    save.click(),
+  ])
+  expect(edit.postDataJSON()).not.toHaveProperty('variables')
+  await expect(page.locator('.detail .preview p')).toContainText('调研截止日期：' + deadline + '。')
+  await expect(page.getByRole('button', { name: '提交初审', exact: true })).toHaveCount(0)
 })
 
 test('a pending V1 survey can be checked without inventing a deadline for the original request', async ({ page }) => {

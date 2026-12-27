@@ -50,6 +50,10 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | 设置排期或撤销时丢失响应 | 先读回任务核对。模拟撤销中断时，旧版本、缺少回执或回执与终态不符的响应都不能解除「待核对」。 | [排期核对](../web/e2e/uncertain.spec.ts) |
 | 确认页跨过 UTC 零点，或服务错过投递窗口 | 模拟页面跨日后确认按钮停用。服务端优先检查正文日期，仍有效时才按最大延迟决定投递、过期或等待人工确认。 | [浏览器时钟与时区](../web/e2e/policy.spec.ts) · [领域边界](../server/src/test/java/io/relaydesk/domain/TaskTest.java) |
 | 重启时存在历史任务或已撤销的排期 | 恢复缺失的日期索引，已取消和已撤销的排期不再触发。同一批次跨过零点时按每条任务的处理时间判断。 | [调度恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
+| 同时到期 101 条提醒，取出前 100 条后取消一条 | 分别在读快照前、条件写入前取消。第 101 条在延迟 299 秒时完成，到 301 秒仍只投递一次。首批全部无法处理时，后续任务仍可执行，修复后回扫首批。 | [调度批次与并发](../server/src/test/java/io/relaydesk/ScheduledDeliveryTest.java) |
+| 另一个标签页撤销、取消或重设排期 | 原页面读回新版本后，详情状态与服务端一致，旧版成功提示消失。 | [跨标签核对](../web/e2e/schedule.spec.ts) |
+| 本地时间重复或不存在 | 纽约秋季回拨时分别核对两次 01:30 对应的 UTC 时刻。春季跳时期间拒绝不存在的时间。 | [夏令时排期](../web/e2e/timezone.spec.ts) |
+| 保持日期表单打开跨过 UTC 零点 | 保留名单和名称，立即更新日期错误与预览。已提交但丢失响应的原请求仍能核对。 | [跨日与重放](../web/e2e/retry.spec.ts) |
 | 数据库异常停止或重复初始化样例 | 重开文件库后能读回已保存的草稿和送审结果，原标识重放返回最新快照。再次初始化样例保留已有审核决定。 | [文件恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) · [样例初始化](../server/src/test/java/io/relaydesk/DemoTasksTest.java) |
 
 文件恢复测试对临时库执行 `SHUTDOWN IMMEDIATELY` 后重新连接。覆盖范围限于 H2 异常停止与重开，未模拟强制终止应用进程、断电或硬件故障。

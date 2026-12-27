@@ -72,3 +72,41 @@ test('the running service dispatches once at the deadline and refreshes the open
   await page.getByRole('button', { name: '操作记录', exact: true }).click()
   await expect(page.locator('.timeline .event-actor').last()).toHaveText('系统调度')
 })
+
+for (const change of ['withdraw', 'cancel', 'replace'] as const) {
+  test('polling forgets the old schedule after another tab changes it · ' + change, async ({ page, context }) => {
+    const title = '跨标签排期核对 ' + change
+    await page.clock.install()
+    const id = await openApproved(page, title, 'browser-cross-tab-' + change)
+    const original = await schedule(page, 15 * 60_000)
+    await expect(page.locator('.notice.success')).toContainText('已排期')
+
+    const other = await context.newPage()
+    await other.goto('/')
+    await other.getByRole('searchbox').fill(id)
+    await other.getByRole('button', { name: '查看 ' + title, exact: true }).click()
+    const action = change === 'cancel' ? '取消任务' : '撤销定时'
+    await other.getByRole('button', { name: action, exact: true }).click()
+    await other.getByRole('button', { name: '确认' + action, exact: true }).click()
+    await expect(other.locator('.notice.success')).toContainText(change === 'cancel' ? '已取消' : '待发送')
+    if (change === 'replace') {
+      await other.getByRole('button', { name: '定时发送', exact: true }).click()
+      await schedule(other, 30 * 60_000)
+    }
+    const saved: Task = await (await other.request.get('/api/tasks/' + id)).json()
+    await other.close()
+    await page.bringToFront()
+
+    // Advance only the browser to the original due time. The server still has the second tab's update.
+    await page.clock.fastForward(original - Date.now() + 5_000)
+    if (change === 'replace') {
+      const expected = new Date(Date.parse(saved.scheduledAt!) + 8 * 3_600_000).toISOString().slice(0, 19)
+      await expect(page.locator('.schedule-info time')).toHaveText(expected.replace('T', ' '))
+    } else {
+      await expect(page.locator('.detail-title')).toContainText(change === 'cancel' ? '已取消' : '待发送')
+      await expect(page.locator('.schedule-info')).toHaveCount(0)
+    }
+    await expect(page.locator('.notice.success')).toHaveCount(0)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  })
+}

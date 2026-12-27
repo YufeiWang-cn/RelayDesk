@@ -20,6 +20,7 @@ class TaskStore {
     static final int BATCH_SIZE = 100;
     record Saved(Task task, boolean created) {}
     record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot) {}
+    record DueTask(String id, OffsetDateTime due, long seq) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
@@ -78,14 +79,16 @@ class TaskStore {
     }
 
     List<String> dueIds(Instant now) {
-        return dueIds(now, 0);
+        return dueBatch(now, null).stream().map(DueTask::id).toList();
     }
 
-    List<String> dueIds(Instant now, int offset) {
-        return jdbc.sql("""
-                SELECT task_id FROM message_task WHERE scheduled_at <= ?
-                ORDER BY scheduled_at, seq LIMIT ? OFFSET ?
-                """).params(now.atOffset(ZoneOffset.UTC), BATCH_SIZE, offset).query(String.class).list();
+    List<DueTask> dueBatch(Instant through, DueTask after) {
+        String query = "SELECT task_id, scheduled_at, seq FROM message_task WHERE scheduled_at <= ?";
+        if (after != null) query += " AND (scheduled_at, seq) > (?, ?)";
+        var statement = jdbc.sql(query + " ORDER BY scheduled_at, seq LIMIT ?").param(through.atOffset(ZoneOffset.UTC));
+        if (after != null) statement.params(after.due(), after.seq());
+        return statement.param(BATCH_SIZE).query((rs, i) -> new DueTask(rs.getString(1),
+                rs.getObject(2, OffsetDateTime.class), rs.getLong(3))).list();
     }
 
     // Older rows indexed only the scheduled send. Repair the derived index without rewriting history.

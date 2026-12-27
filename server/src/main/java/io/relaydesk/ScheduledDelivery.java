@@ -16,7 +16,8 @@ class ScheduledDelivery implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(ScheduledDelivery.class);
     private final TaskStore store;
     private final Clock clock;
-    private int skipped;
+    private record Scan(Instant through, TaskStore.DueTask after) {}
+    private Scan scan;
 
     ScheduledDelivery(TaskStore store, Clock clock) {
         this.store = store;
@@ -36,23 +37,30 @@ class ScheduledDelivery implements ApplicationRunner {
 
     @Scheduled(fixedDelay = 2000)
     void tick() {
-        List<String> ids = store.dueIds(clock.instant(), skipped);
-        int failures = 0;
-        for (String id : ids) {
+        Instant nowAtStart = clock.instant();
+        // Freeze the horizon so a steady stream of new timers cannot prevent a rescan of failed rows.
+        Scan page = scan == null ? new Scan(nowAtStart, null) : scan;
+        List<TaskStore.DueTask> batch = store.dueBatch(page.through(), page.after());
+        if (batch.isEmpty() && page.after() != null) {
+            page = new Scan(nowAtStart, null);
+            batch = store.dueBatch(nowAtStart, null);
+        }
+        for (TaskStore.DueTask entry : batch) {
+            String id = entry.id();
             try {
                 Task task = store.get(id);
                 if (!task.id().equals(id)) throw new IllegalStateException("任务编号不一致");
                 // Read the clock per row. A batch can cross a UTC day or the maximum delay.
                 Instant now = clock.instant();
                 Instant next = task.nextCheckAt();
-                if (next == null || next.isAfter(now)
-                        || !store.replaceIfCurrent(task.processDue(now), task.version())) failures++;
+                if (next != null && !next.isAfter(now)) {
+                    store.replaceIfCurrent(task.processDue(now), task.version());
+                }
             } catch (RuntimeException failure) {
-                failures++;
                 log.warn("Scheduled delivery skipped for {} ({})", id, failure.getClass().getSimpleName());
             }
         }
-        // Avoid starving later deadlines when an entire batch consists of unreadable snapshots.
-        skipped = ids.size() < TaskStore.BATCH_SIZE ? 0 : skipped + failures;
+        // Use the original index key even if this row was removed, rescheduled or could not be read.
+        scan = batch.size() == TaskStore.BATCH_SIZE ? new Scan(page.through(), batch.get(batch.size() - 1)) : null;
     }
 }

@@ -6,6 +6,7 @@ import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
 import { canRequestAgain, generation, isSuccessor } from './attempts'
 import { contentDate, delayLimit, expiresAt, policySummary, scheduleWindow } from './deliveryPolicy'
+import { localInput, localScheduleChoices, offsetSuffix, utcOffset } from './localSchedule'
 import Panel from './Panel.vue'
 import ReceiptExport from './ReceiptExport.vue'
 import RevisionComparison from './RevisionComparison.vue'
@@ -96,27 +97,36 @@ const resultMessage = ref<HTMLDivElement>()
 let opener: HTMLButtonElement | null = null
 defineExpose({ hasPendingAction: computed(() => busy.value || !!confirm.value) })
 const scheduleInput = ref('')
-const scheduleIso = computed(() => {
-  const value = scheduleInput.value
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime())) return ''
-  const iso = date.toISOString()
-  // Reject nonexistent local times during the daylight-saving transition.
-  const normalized = value.length === 16 ? value + ':00' : value
-  return localTime(iso, true).replace(' ', 'T') === normalized ? iso : ''
-})
+const scheduleChoices = computed(() => localScheduleChoices(scheduleInput.value))
+const scheduleOffset = ref('')
+watch(scheduleChoices, choices => {
+  const future = choices.filter(c => Date.parse(c.iso) > Date.now())
+  const choice = future.find(c => c.offset === scheduleOffset.value) ?? future[0] ?? choices[0]
+  scheduleOffset.value = choice?.offset ?? ''
+}, { flush: 'sync' })
+const scheduleIso = computed(() => scheduleChoices.value.find(c => c.offset === scheduleOffset.value)?.iso ?? '')
+const invalidLocalTime = computed(() => !!scheduleInput.value && !scheduleChoices.value.length)
 const scheduleExpired = computed(() => !!scheduleIso.value && Date.parse(scheduleIso.value) >= expires.value)
 const lastSchedule = computed(() => Number.isFinite(expires.value)
-  ? localTime(new Date(expires.value - 1).toISOString(), true).replace(' ', 'T') : undefined)
+  ? localInput(new Date(expires.value - 1).toISOString()) : undefined)
+function windowLabel(iso: string) {
+  const label = scheduleWindow(props.task, iso)
+  if (!label) return ''
+  const end = Math.min(delayLimit(props.task, iso), expires.value - 1)
+  return label + offsetSuffix(new Date(end).toISOString())
+}
 const note = ref('')
 const noteCount = computed(() => Array.from(note.value.trim()).length)
 const error = ref('')
-const success = ref('')
+const success = ref<{ version: number, message: string }>()
+function showSuccess(task: Task, message: string) {
+  success.value = { version: task.version, message }
+}
 const stale = ref(false)
 let checkingReapplication = false
 watch(actor, () => {
   note.value = ''
-  success.value = ''
+  success.value = undefined
   if (!stale.value && !props.unverified) error.value = ''
 })
 // Only clear the pending verification notice. A rejected concurrent change still needs its conflict message.
@@ -126,22 +136,22 @@ watch(() => props.unverified, locked => {
 watch(() => props.task, (task, previous) => {
   confirm.value = null
   note.value = ''
+  if (success.value?.version !== task.version) success.value = undefined
   if (checkingReapplication) {
     checkingReapplication = false
     if (nextAttempt.value) {
       error.value = ''
-      success.value = '已核对到下一次申请，点击「下一次申请」查看。'
+      showSuccess(task, '已核对到下一次申请，点击「下一次申请」查看。')
     } else {
       error.value = '暂未查到下一次申请，请核对任务状态后重试。'
     }
   }
   filter.value = 'ALL'
   if (previous.status === 'SCHEDULED' && task.status === 'COMPLETED') {
-    success.value = task.events.at(-1)?.actor === 'SYSTEM'
-      ? '定时模拟发送已完成，可查看投递回执。' : '模拟发送已完成，可查看投递回执。'
+    if (!stale.value) showSuccess(task, task.events.at(-1)?.actor === 'SYSTEM'
+      ? '定时模拟发送已完成，可查看投递回执。' : '模拟发送已完成，可查看投递回执。')
     tab.value = 'receipts'
-  } else if (previous.status !== task.status && (task.status === 'ON_HOLD' || task.status === 'EXPIRED')) {
-    success.value = ''
+  } else if (!stale.value && previous.status !== task.status && (task.status === 'ON_HOLD' || task.status === 'EXPIRED')) {
     error.value = ''
   }
   stale.value = false
@@ -155,11 +165,12 @@ function promptFor(action: Operation) {
   syncClock()
   if (!allowed(action) || confirm.value || busy.value || props.loading || stale.value || props.unverified) return
   opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
-  success.value = ''
+  success.value = undefined
   error.value = ''
   if (action === 'SCHEDULE') {
     const suggested = new Date(Math.min(now.value + 5 * 60_000, expires.value - 1))
-    scheduleInput.value = localTime(suggested.toISOString(), true).replace(' ', 'T')
+    scheduleInput.value = localInput(suggested.toISOString())
+    scheduleOffset.value = utcOffset(suggested)
   }
   confirm.value = action
   // Start at the input or Back, never the action that commits a decision.
@@ -181,7 +192,7 @@ async function reconcile(automatic: boolean) {
       error.value = '尚未查到变更，请稍后再次核对。'
       return
     }
-    success.value = '已核对最新状态，当前为「' + stages[fresh.status] + '」。'
+    showSuccess(fresh, '已核对最新状态，当前为「' + stages[fresh.status] + '」。')
     tab.value = fresh.status === 'COMPLETED' ? 'receipts' : 'events'
     emit('changed', fresh)
   } catch {
@@ -192,7 +203,7 @@ async function run(action: Operation) {
   syncClock()
   if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action) return
   error.value = ''
-  success.value = ''
+  success.value = undefined
   if (action === 'REJECT' && !hasVisibleText(note.value)) { error.value = '请填写可见的驳回意见。'; return }
   if (action === 'REJECT' && noteCount.value > 200) { error.value = '驳回意见最多 200 个字符。'; return }
   if (action === 'SCHEDULE' && (!scheduleIso.value || Date.parse(scheduleIso.value) <= Date.now())) {
@@ -228,9 +239,9 @@ async function run(action: Operation) {
           actor: actor.value, body: { version, action, ...(action === 'REJECT' ? { note: note.value.trim() } : {}) },
         })
     if (!validSnapshot(task, props.task) || task.version <= version) throw new ApiError('任务响应异常', 0)
-    success.value = action === 'RELEASE' && task.status === 'APPROVED'
+    showSuccess(task, action === 'RELEASE' && task.status === 'APPROVED'
       ? '已恢复待发送，尚未投递。请另行选择模拟发送或定时发送。'
-      : eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。'
+      : eventLabels[action] + '，当前状态为「' + stages[task.status] + '」。')
     tab.value = task.status === 'COMPLETED' ? 'receipts' : 'events'
     emit('changed', task)
     nextTick(() => resultMessage.value?.focus())
@@ -303,8 +314,8 @@ async function run(action: Operation) {
       <div v-if="!unverified && task.status === 'SCHEDULED' && task.scheduledAt" class="schedule-info">
         <Clock :size="17"/>
         <div>
-          计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time>
-          <span class="schedule-window">{{ scheduleWindow(task, task.scheduledAt) }}</span>
+          计划发送时间（本机）<time :datetime="task.scheduledAt">{{ localTime(task.scheduledAt, true) }}</time>{{ offsetSuffix(task.scheduledAt) }}
+          <span class="schedule-window">{{ windowLabel(task.scheduledAt) }}</span>
         </div>
       </div>
       <p v-if="!unverified && policyNotice" class="policy-notice" role="status">{{ policyNotice }}</p>
@@ -353,7 +364,7 @@ async function run(action: Operation) {
           <strong>{{ eventLabels[event.action] || event.action }}</strong>
           <span class="event-actor">{{ actorNames[event.actor ?? 'LEGACY'] }}</span>
           <time :datetime="event.at">{{ localTime(event.at, true) }}</time>
-          <p v-if="event.action === 'SCHEDULE' && event.note">计划于 {{ localTime(event.note, true) }}（本机时间）模拟发送。</p>
+          <p v-if="event.action === 'SCHEDULE' && event.note">计划于 {{ localTime(event.note, true) }}{{ offsetSuffix(event.note) }}（本机时间）模拟发送。</p>
           <p v-else-if="event.actor === 'SYSTEM' && event.action === 'DISPATCH'">系统按排期自动完成模拟投递。</p>
           <p v-else-if="event.action === 'RELEASE'">已清除原排期，需单独选择模拟发送或定时发送。</p>
           <p v-else-if="event.note">{{ event.note }}</p>
@@ -385,7 +396,7 @@ async function run(action: Operation) {
         <CircleAlert/>{{ (stale && loadError) || error }}
         <button v-if="stale && !loading" class="text-btn" @click="emit('conflict')">重试刷新</button>
       </div>
-      <div v-if="success" ref="resultMessage" class="notice success" role="status" tabindex="-1"><CircleCheck/>{{ success }}</div>
+      <div v-if="success" ref="resultMessage" class="notice success" role="status" tabindex="-1"><CircleCheck/>{{ success.message }}</div>
       <div v-if="confirm" ref="confirmation" class="action-confirmation" role="group" aria-labelledby="confirm-text"
         @keydown="preventHeldKey">
         <div id="confirm-text" class="confirm">
@@ -402,16 +413,27 @@ async function run(action: Operation) {
           <template v-else-if="confirm === 'SCHEDULE'">
             <label for="schedule-at">发送时间（本机时间）</label>
             <input id="schedule-at" v-model="scheduleInput" type="datetime-local" step="1" :disabled="busy"
-              :max="lastSchedule" :aria-invalid="scheduleExpired" @input="error = ''"/>
-            <p v-if="scheduleExpired" class="invalid schedule-error" role="alert">
+              :max="lastSchedule" :aria-invalid="scheduleExpired || invalidLocalTime" @input="error = ''"/>
+            <template v-if="scheduleChoices.length > 1">
+              <label for="schedule-offset">时钟回拨，请选择 UTC 偏移</label>
+              <select id="schedule-offset" v-model="scheduleOffset" :disabled="busy" @change="error = ''">
+                <option v-for="(choice, i) in scheduleChoices" :key="choice.iso" :value="choice.offset" :disabled="Date.parse(choice.iso) <= now">
+                  {{ i === 0 ? '第一次' : '第二次' }} · {{ choice.offset }}
+                </option>
+              </select>
+            </template>
+            <p v-if="invalidLocalTime" class="invalid schedule-error" role="alert">
+              该本机时间不存在，请避开时钟向前跳过的时段。
+            </p>
+            <p v-else-if="scheduleExpired" class="invalid schedule-error" role="alert">
               计划时间超出正文有效期，请选择 {{ lastSchedule?.replace('T', ' ') }}（本机）或更早的时间。
             </p>
             <p v-else class="hint" aria-live="polite">
-              {{ scheduleIso ? '计划于 ' + localTime(scheduleIso, true) + ' 向 ' + waiting + ' 位虚拟收件人模拟投递。' : '请选择有效的本机日期和时间。' }}
+              {{ scheduleIso ? '计划于 ' + localTime(scheduleIso, true) + offsetSuffix(scheduleIso) + ' 向 ' + waiting + ' 位虚拟收件人模拟投递。' : '请选择有效的本机日期和时间。' }}
             </p>
             <div class="schedule-policy">
               {{ policySummary(task) }}
-              <span class="schedule-window">{{ scheduleWindow(task, scheduleIso) }}</span>
+              <span class="schedule-window">{{ windowLabel(scheduleIso) }}</span>
             </div>
           </template>
           <p v-else-if="confirm === 'UNSCHEDULE'">确认撤销定时？任务将回到「待发送」，可重新排期或手动模拟发送。</p>
@@ -441,7 +463,7 @@ async function run(action: Operation) {
           <RefreshCw v-if="busy" class="spin"/>确认重新申请
         </button>
         <button v-else class="btn" :class="confirm === 'CANCEL' || confirm === 'REJECT' ? 'danger' : 'primary'"
-          :disabled="busy || loading || !allowed(confirm) || (confirm === 'SCHEDULE' && scheduleExpired)" @click="run(confirm)">
+          :disabled="busy || loading || !allowed(confirm) || (confirm === 'SCHEDULE' && (scheduleExpired || invalidLocalTime))" @click="run(confirm)">
           <RefreshCw v-if="busy" class="spin"/>确认{{ actionLabels[confirm] }}
         </button>
       </div>

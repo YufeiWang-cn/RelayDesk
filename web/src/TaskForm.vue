@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
 import ChannelIcon from './ChannelIcon.vue'
@@ -43,16 +43,34 @@ const preview = computed(() => {
   const suffix = variable.value && dateValue.value ? variable.value.label + '：' + dateValue.value + '。' : ''
   return { channel: item.channel, content: item.content + suffix, version: item.version }
 })
-const utcToday = () => new Date().toISOString().slice(0, 10)
-function validateDate() {
+const utcToday = ref('')
+let midnightTimer: number | undefined
+function syncUtcDay() {
+  window.clearTimeout(midnightTimer)
+  const now = Date.now()
+  const day = new Date(now)
+  utcToday.value = day.toISOString().slice(0, 10)
+  const nextMidnight = day.setUTCHours(24, 0, 0, 0)
+  midnightTimer = window.setTimeout(syncUtcDay, nextMidnight - now)
+}
+// Background tabs and sleeping devices can miss the midnight timer.
+syncUtcDay()
+document.addEventListener('visibilitychange', syncUtcDay)
+window.addEventListener('focus', syncUtcDay)
+onBeforeUnmount(() => {
+  window.clearTimeout(midnightTimer)
+  document.removeEventListener('visibilitychange', syncUtcDay)
+  window.removeEventListener('focus', syncUtcDay)
+})
+const expiredDate = computed(() => !!dateValue.value && dateValue.value < utcToday.value)
+const dateProblem = computed(() => {
   if (!variable.value) return ''
   const value = dateValue.value
   if (!value) return optionalDate.value ? '' : '请填写' + variable.value.label + '。'
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '年份须为四位数字。'
-  if (value !== savedDate.value && value < utcToday()) return variable.value.label + '不能早于今天（UTC）。'
+  if (!useSnapshot.value && expiredDate.value) return variable.value.label + '不能早于今天（UTC）。'
   return ''
-}
-const dateProblem = computed(validateDate)
+})
 const recipients = ref(original?.receipts.map(r => r.recipient).join(', ') ?? '')
 const entries = computed(() => recipients.value.split(/[\s,，、;；]+/).filter(Boolean))
 const stats = computed(() => recipientStats(entries.value))
@@ -84,7 +102,8 @@ async function submit(recover = false) {
   if (!hasVisibleText(title.value)) { error.value = '请填写可见的任务名称。'; return }
   if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
   if (!selected.value) { error.value = '请选择消息模板。'; return }
-  if (!recover && validateDate()) { error.value = validateDate(); return }
+  syncUtcDay()
+  if (!recover && dateProblem.value) return
   if (recover && (!recoveryKey.value || original || !variable.value)) return
   if (!entries.value.length) { error.value = '请添加至少一位收件人。'; return }
   if (problem.value) return
@@ -154,11 +173,11 @@ async function submit(recover = false) {
         <template v-if="variable">
           <label for="template-date">{{ variable.label }}<small>{{ optionalDate ? '可选' : '必填' }}</small></label>
           <input id="template-date" :key="templateId" type="date" v-model="dateValue" :required="!optionalDate"
-            :min="original && dateValue !== savedDate ? utcToday() : undefined" max="9999-12-31"/>
+            :min="original && dateValue !== savedDate ? utcToday : undefined" max="9999-12-31"/>
           <p v-if="dateValue && dateProblem && !recoveryKey" class="invalid" role="alert">{{ dateProblem }}</p>
           <p v-else class="hint">
             {{ optionalDate ? '留空保留 V1 原文，填写日期后升级至当前模板。' : '请填写' + variable.label + '。' }}
-            可选日期从 {{ utcToday() }}（UTC）起。
+            可选日期从 {{ utcToday }}（UTC）起。
           </p>
         </template>
         <div class="preview" v-if="preview">
@@ -167,7 +186,8 @@ async function submit(recover = false) {
           </div>
           <p>{{ preview.content }}</p>
           <div v-if="variable && dateValue && !dateProblem" class="delivery-policy">
-            <span class="valid-until">正文有效至 {{ dateValue }} 23:59:59 UTC</span>
+            <span v-if="expiredDate">原稿日期已过，更新日期后才能提交初审。</span>
+            <span v-else class="valid-until">正文有效至 {{ dateValue }} 23:59:59 UTC</span>
           </div>
         </div>
         <label for="recipients">虚拟收件人
