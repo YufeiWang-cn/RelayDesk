@@ -13,6 +13,7 @@ import DeliveryInsights from './DeliveryInsights.vue'
 import SchedulerHealth from './SchedulerHealth.vue'
 import IsolationNotice from './IsolationNotice.vue'
 import { useTaskUpdates } from './taskUpdates'
+import { useUnverified } from './unverified'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
@@ -33,18 +34,8 @@ const listDirty = ref(false)
 const tasks = shallowRef<Task[]>([])
 const isolation = ref({ count: 0, read: 0 })
 const actor = ref<Actor>('AUTHOR')
-// The write may have succeeded. Closing a dialog must not unlock an unverified snapshot.
-const unverified = shallowRef(new Map<string, Task>())
-function markUnverified(id: string) {
-  const snapshot = tasks.value.find(t => t.id === id)
-  if (snapshot) unverified.value = new Map(unverified.value).set(id, snapshot)
-}
-function verified(id: string) {
-  if (!unverified.value.has(id)) return
-  const rest = new Map(unverified.value)
-  rest.delete(id)
-  unverified.value = rest
-}
+const { unverified, storageUnavailable, trackWrite, markUnverified, verified } = useUnverified()
+const failedLink = ref<{ id: string, message: string }>()
 const templates = ref<Template[]>([])
 const page = ref<Page>('tasks')
 const showMenu = ref(false)
@@ -110,11 +101,14 @@ let reloadId = 0
 let opening = 0
 const detailPanel = ref<InstanceType<typeof TaskDetails>>()
 // A late link response must never reopen a closed panel or replace a new input/decision.
-watch([modal, listRequest, () => detailPanel.value?.hasPendingAction], () => { ++opening }, { flush: 'sync' })
+watch([modal, listRequest, () => detailPanel.value?.hasPendingAction], () => {
+  ++opening
+  failedLink.value = undefined
+}, { flush: 'sync' })
 const updates = useTaskUpdates(id => tasks.value.find(task => task.id === id) ?? overview.value?.rows.find(row => row.id === id), checkDueTasks)
 
 async function load(edit?: Task, background = false) {
-  if (edit) markUnverified(edit.id)
+  if (edit) markUnverified(edit)
   const id = ++reloadId
   const path = listRequest.value
   loading.value = true
@@ -144,7 +138,7 @@ async function load(edit?: Task, background = false) {
       // A summary alone cannot establish that all receipts were durably recorded.
       if (!fresh && next?.rows.some(row => row.id === key && row.version > prior.version)) {
         const candidate = await request<Task>('tasks/' + encodeURIComponent(key))
-        if (validSnapshot(candidate, prior)) fresh = candidate
+        if (validSnapshot(candidate) && candidate.id === key) fresh = candidate
       }
       if (fresh && fresh.version > prior.version) confirmed.push(fresh)
     }
@@ -157,17 +151,19 @@ async function load(edit?: Task, background = false) {
     if (next) {
       for (const row of next.rows) updates.acknowledge(row)
       // A full summary refresh also includes new records outside the current filter.
-      if (!background) updates.pending.clear()
+      if (!background) updates.clear()
       currentPage.value = next.page
       shownPath.value = listPath(next.page, channel.value, stage.value, query.value)
     }
+    // Keep manual refresh explicit. Background list changes need not invalidate delivery totals.
+    if (!background || !next?.reportToken || next.reportToken !== overview.value?.reportToken ||
+      next.isolated !== overview.value?.isolated || next.pending !== overview.value?.pending) reportRevision.value++
     overview.value = next
     listDirty.value = false
     isolation.value = { count: isolated, read: id }
     tasks.value = ts
     templates.value = tm
     ready.value = true
-    reportRevision.value++
     if (modal.value === 'details' && !detail.value) {
       modal.value = null
       error.value = '找不到该任务，列表已更新。'
@@ -190,22 +186,27 @@ function navigate(next: Page, ch: Channel | 'ALL' = 'ALL', status: Filter = 'ALL
 async function openTask(id: string) {
   const ticket = ++opening
   error.value = ''
+  failedLink.value = undefined
   if (overview.value) {
     const pending = unverified.value.get(id)
-    if (pending) {
-      if (!tasks.value.some(t => t.id === id)) tasks.value = [pending]
+    if (pending?.snapshot) {
+      if (!tasks.value.some(t => t.id === id)) tasks.value = [pending.snapshot]
     } else {
       const known = overview.value.rows.find(row => row.id === id)
       try {
-        const family = await readFamily(id, known?.version)
+        const family = await readFamily(id, Math.max(known?.version ?? 1, pending?.version ?? 1))
         if (ticket !== opening) return
         ++reloadId
         loading.value = false
         tasks.value = family
         family.forEach(updates.acknowledge)
+        if (pending && family.some(t => t.id === id && t.version > pending.version)) verified(id)
         if (known && known.version !== family[0]?.version) listDirty.value = true
       } catch (e) {
-        if (ticket === opening) error.value = (e as Error).message
+        if (ticket !== opening) return
+        const message = (e as Error).message
+        if (modal.value === 'details') failedLink.value = { id, message }
+        else error.value = message
         return
       }
     }
@@ -231,13 +232,17 @@ function edited(task: Task) {
   save(task)
   modal.value = 'details'
 }
-function save(task: Task, created = false) {
+function save(task: Task, created = false, family?: Task[]) {
   verified(task.id)
   ++reloadId
   loading.value = false
   const idx = tasks.value.findIndex(t => t.id === task.id)
   if (idx === -1 || task.version > tasks.value[idx].version) updates.publish(task)
-  replaceSnapshot(idx, task)
+  if (family) {
+    tasks.value = family
+    family.forEach(updates.acknowledge)
+  }
+  replaceSnapshot(family ? family.findIndex(t => t.id === task.id) : idx, task)
   if (created) {
     navigate('tasks')
     taskId.value = task.id
@@ -251,7 +256,6 @@ function replaceSnapshot(index: number, task: Task) {
   tasks.value = next
   if (overview.value) {
     listDirty.value = true
-    reportRevision.value++
     overview.value = { ...overview.value, rows: overview.value.rows.map(row => row.id === task.id ? asSummary(task) : row) }
   }
 }
@@ -276,6 +280,23 @@ async function checkDueTasks() {
       if (id === reloadId && !modal.value && token !== overview.value?.token) await load(undefined, true)
     } catch {
       // Keep the last complete page on a temporary outage. The next interval will retry.
+    } finally { polling = false }
+    return
+  }
+  const current = detail.value
+  if (overview.value && modal.value === 'details' && current && updates.affectsFamily(current) && canCheck(current)) {
+    const generation = reloadId
+    polling = true
+    try {
+      const family = await readFamily(current.id, current.version)
+      if (generation !== reloadId || detail.value !== current || !canCheck(current)) return
+      const refreshed = family.find(t => t.id === current.id)!
+      tasks.value = family.map(t => t === refreshed && t.version === current.version ? current : t)
+      if (refreshed.version > current.version) verified(current.id)
+      family.forEach(updates.acknowledge)
+      listDirty.value = true
+    } catch {
+      // Keep the notification until an authoritative family read succeeds.
     } finally { polling = false }
     return
   }
@@ -375,6 +396,9 @@ onBeforeUnmount(() => {
         <div v-if="error" class="notice error" role="alert">
           <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load()">重试</button>
         </div>
+        <p v-if="overview?.pending" class="notice external-update" role="status">
+          正在核验历史任务，还剩 {{ overview.pending }} 条。当前只列出已核验的任务，完成后会自动更新。
+        </p>
         <IsolationNotice v-if="isolation.count" :key="isolation.read" :count="isolation.count" :loading="loading" @refresh="load()"/>
         <div v-if="updates.pending.size && !modal" class="notice external-update" role="status">
           其他标签页有任务更新。<button class="text-btn" :disabled="loading" @click="load()">刷新任务列表</button>
@@ -389,7 +413,7 @@ onBeforeUnmount(() => {
 
         <template v-if="page === 'insights'">
           <DeliveryInsights v-if="ready" :tasks="tasks" :remote="!!overview" :revision="reportRevision"
-            :isolated="isolation.count" @open="openTask"/>
+            :isolated="isolation.count" :verifying="!!overview?.pending" @open="openTask"/>
           <div v-else-if="loading" class="empty"><RefreshCw class="spin"/><strong>正在加载</strong></div>
           <SchedulerHealth/>
         </template>
@@ -471,13 +495,17 @@ onBeforeUnmount(() => {
       :initial-channel="channel" :draft="modal === 'edit' ? detail : undefined" :loading="loading" :load-error="error"
       :previous-version="modal === 'edit' ? previousVersion : undefined"
       :external-update="modal === 'edit' && updates.pending.has(taskId)"
+      :storage-unavailable="storageUnavailable" @writing="trackWrite"
       @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
     <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" v-model:actor="actor" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
-      :external-update="updates.pending.has(detail.id)"
+      :external-update="updates.pending.has(detail.id) || updates.affectsFamily(detail)"
+      :remote="!!overview" :link-error="failedLink?.message" @retry-link="failedLink && openTask(failedLink.id)"
       :previous-version="previousVersion" :revision-task="revisionTask" :attempts="attempts"
-      :unverified="unverified.has(detail.id)" @uncertain="markUnverified"
-      @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask" @created="save($event, true)"/>
+      :unverified="unverified.has(detail.id)" :pending-since="unverified.get(detail.id)?.since"
+      :storage-unavailable="storageUnavailable" @writing="trackWrite" @uncertain="markUnverified"
+      @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask"
+      @created="(task, family) => save(task, true, family)"/>
     <Panel v-if="modal === 'help'" compact title="模拟投递规则" @close="modal = null">
       <div class="rules">
         <h3>演示身份</h3>

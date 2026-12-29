@@ -4,7 +4,7 @@ export type TaskSummary = Pick<Task, 'id' | 'version' | 'title' | 'channel' | 's
   { recipientCount: number }
 export interface Overview {
   rows: TaskSummary[], page: number, total: number, all: number, audit: number, approved: number, completed: number,
-  isolated: number, token: string
+  isolated: number, pending?: number, token: string, reportToken?: string
 }
 export type Filter = Stage | 'ALL' | 'AUDIT'
 export const pageSize = 8
@@ -30,7 +30,8 @@ export async function readWorkbench(path: string, current: () => boolean) {
     return legacy && { ...legacy, overview: undefined }
   }
   if (!data || !Array.isArray(data.rows) || typeof data.token !== 'string' || !data.token ||
-    ![data.page, data.total, data.all, data.audit, data.approved, data.completed, data.isolated]
+    (data.reportToken !== undefined && (typeof data.reportToken !== 'string' || !data.reportToken)) ||
+    ![data.page, data.total, data.all, data.audit, data.approved, data.completed, data.isolated, data.pending ?? 0]
       .every(n => Number.isSafeInteger(n) && n >= 0) || data.page < 1 || data.total > data.all ||
     data.page > Math.max(1, Math.ceil(data.total / pageSize)) ||
     data.rows.length !== Math.min(pageSize, data.total - (data.page - 1) * pageSize) ||

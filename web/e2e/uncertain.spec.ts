@@ -155,6 +155,49 @@ for (const outcome of ['delayed', 'competing', 'never sent'] as const) {
   })
 }
 
+test('a reload preserves a pending action and its original verification interval', async ({ page, request }) => {
+  const task = await advanceTask(request, await createDraft(request, randomUUID(), {
+    title: '重载后核对排期', templateId: 'arrival', recipients: ['demo-001'],
+  }), 'SUBMIT', 'APPROVE', 'CONFIRM')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const storage = () => page.evaluate(() => sessionStorage.getItem('relaydesk.pending-actions.v1'))
+  await page.clock.install({ time: new Date('2099-01-01T10:00:00Z') })
+  await page.clock.pauseAt(new Date('2099-01-01T10:01:00Z'))
+  await page.goto('/')
+  await page.route('**/api/tasks/' + task.id + '/schedule', route => route.abort('failed'))
+  await button('查看 ' + task.title).click()
+  await button('定时发送').click()
+  await button('确认定时发送').click()
+  await expect(page.getByRole('alert')).toContainText('尚未观察到变更')
+  expect(JSON.parse((await storage())!)).toEqual([[task.id, task.version, Date.parse('2099-01-01T10:01:00Z')]])
+  await page.clock.runFor(3000)
+  await page.reload()
+  await button('查看 ' + task.title).click()
+  await expect(page.locator('.detail-title')).toContainText('待核对')
+  await expect(button('模拟发送')).toBeDisabled()
+  await button('重试刷新').click()
+  await expect(page.getByRole('alert')).toContainText('尚未观察到变更')
+  const resume = button('接受当前版本并恢复操作')
+  await page.clock.runFor(1999)
+  await expect(resume).toHaveCount(0)
+  await page.clock.runFor(1)
+  await resume.click()
+  await expect(button('模拟发送')).toBeEnabled()
+  expect(await storage()).toBeNull()
+})
+
+test('blocked storage keeps the in-memory lock and warns before leaving', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('disabled') } })
+  })
+  const { path, submit, dialog } = await prepareSchedule(page, '会话存储不可用')
+  await page.route('**' + path + '/schedule', route => route.abort('failed'))
+  await submit.click()
+  await expect(dialog.locator('.detail-title')).toContainText('待核对')
+  await expect(dialog).toContainText('浏览器无法暂存待核对状态，请勿刷新页面')
+  await expect(dialog.getByRole('button', { name: '模拟发送', exact: true })).toBeDisabled()
+})
+
 test('only a valid newer poll clears an uncertain unschedule and shows the delivered receipt', async ({ page }) => {
   const createdAt = '2099-12-30T09:00:00Z'
   const scheduledAt = '2099-12-30T09:02:00Z'

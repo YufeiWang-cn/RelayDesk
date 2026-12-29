@@ -119,11 +119,12 @@ curl -fsS "$base/delivery-report?channel=SMS"
 ```
 
 - `X-Relay-View: summary` 启用服务端筛选和分页。可传 `q`（名称或编号的子串）、`channel`、`stage`（含合并两级审核的 `AUDIT`）、`page`（从 1 开始）、`size`（默认 8，范围 1–100）。缺少筛选条件表示全部。超出末页自动回到最后一个有效页，无结果时页码为 1。摘要模式的大小由 `size` 决定。
-- `rows` 按创建序号倒序，每行提供 `id`、`version`、`title`、`channel`、`status`、`createdAt`、`scheduledAt` 和 `recipientCount`。正文、名单和事件只在读取完整任务时返回。`page` 和 `total` 对应当前筛选，全局计数为 `all`、`audit`、`approved`、`completed` 和 `isolated`。快照与摘要在同一条 SQL 中更新，启动时核对旧记录。
+- `rows` 按创建序号倒序，每行提供 `id`、`version`、`title`、`channel`、`status`、`createdAt`、`scheduledAt` 和 `recipientCount`。正文、名单和事件只在读取完整任务时返回。`page` 和 `total` 对应当前筛选，全局计数 `all`、`audit`、`approved` 和 `completed` 只包含可用摘要。`pending` 为升级时尚未核验的记录数，`isolated` 为已确认异常的记录数。二者均不计入 `all`。快照与摘要在同一条 SQL 中更新。
 - `GET /api/task-changes` 返回当前 `token`。与摘要的标识不同就重新读取当前页。标识仅用于相等比较，进程重启后会变化。写操作仍须使用任务自身的版本号。
+- 摘要中的 `reportToken` 单独表示投递统计、重试跟进或恢复状态有更新。普通草稿创建、编辑、送审不会改变该标识。调用方仍应在 UTC 日期切换或手动刷新时重新查询统计。
 - `GET /api/tasks/{id}/family` 先返回当前任务，随后是可读取的直接来源、同一来源的申请及直接派生记录。关联关系请按各任务的编号字段判断。不存在返回 404，当前任务被隔离返回 409。
 - `GET /api/delivery-report` 可传 `channel=SMS|EMAIL|RCS`。响应提供 `total`、`retry`、`expired`、`unresolved`、`isolated`、`observedAt`，`channels` 始终提供三种通道对比。只有已完成重试中匹配首发任务、通道和编号的送达回执才计入恢复。
-- `unresolved[].recipients` 是剩余编号，`lastDeliveryId` 指向最近一次实际投递，`followUp` 标明申请状态。工作台从这次查询结果生成 `relaydesk-remaining-{通道或ALL}.csv`，列出首发编号、最近实际投递编号、通道、虚拟收件人、重试状态和统计时间。若有隔离记录，汇总导出暂停。原有单轮回执文件格式不变。
+- `unresolved[].recipients` 是剩余编号，`lastDeliveryId` 指向最近一次实际投递，`followUp` 标明申请状态。工作台从这次查询结果生成 `relaydesk-remaining-{通道或ALL}.csv`，列出首发编号、最近实际投递编号、通道、虚拟收件人、重试状态和统计时间。若还有待核验或隔离记录，汇总导出暂停。原有单轮回执文件格式不变。
 
 ### 任务列表分页
 
@@ -344,9 +345,18 @@ curl -sS "$base/tasks/$id"
 
 读取 `GET /api/tasks` 时，响应头 `X-Relay-Isolated-Count` 表示本次查询未能读取的记录数。列表只返回可用任务。直接查询损坏记录、修改或导出其回执会返回 `409`。不存在的编号仍返回 `404`。
 
-`GET /api/task-diagnostics` 只读核对已发现的异常编号，返回 `isolatedCount` 和 `items`。每项含 `id` 及 `code`。可能的原因有 `UNREADABLE_SNAPSHOT`（内容不可读）、`ID_MISMATCH`（编号不一致）和 `VERSION_MISMATCH`（版本不一致）。两次查询之间若有修复，数量可能不同。
+`GET /api/task-diagnostics` 只读核对已发现的异常编号，返回 `isolatedCount` 和 `items`。每项含 `id` 及 `code`。两次查询之间若有修复，数量可能不同。
 
-后台按批次重新检查隔离记录，仅对已恢复的有效记录按版本校正检查时间。重启时保留损坏的内置样例，以便排查和恢复。[恢复步骤](guide.md#任务数据检查)
+| `code` | 含义 |
+| --- | --- |
+| `UNREADABLE_SNAPSHOT` | 快照无法还原，或必需的字段格式不正确 |
+| `ID_MISMATCH`、`VERSION_MISMATCH` | 编号、版本与数据库不一致 |
+| `INVALID_ORIGIN` | 历史申请的来源编号不适合建立索引 |
+| `BODY_DATE_MISMATCH` | 活动或调研的正文日期与保存的模板信息不一致 |
+| `BLOCKED_RECIPIENT_MISMATCH` | 非终态任务的拦截状态与编号规则不一致 |
+| `PROJECTION_FAILED` | 摘要或排期索引尚未恢复，后台将重试 |
+
+后台每 5 秒复查一批隔离记录，每批最多 100 条。一条回填写入失败后继续处理其余记录。恢复成功后，系统按原快照校正摘要和到期索引，恢复排期继续受原正文日期和最大延迟约束。重启时保留损坏的内置样例，以便排查和恢复。[恢复步骤](guide.md#任务数据检查)
 
 ## 调度状态
 
@@ -359,8 +369,9 @@ curl -sS http://127.0.0.1:8080/api/scheduler
 | 字段 | 含义 |
 | --- | --- |
 | `observedAt` | 服务端采集时刻，UTC |
-| `dueChecks` | 截至采集时刻到期的检查总量，包含正文到期和排期投递，跨全部批次统计 |
-| `oldestDelayMillis` | 最早到期的检查已等待的毫秒数，空队列为 0 |
+| `dueChecks` | 正常队列中已到期的检查总量，包含正文到期和排期投递，跨全部批次统计 |
+| `isolatedDueChecks` | 已到期但处于隔离状态的检查数量，不消耗正常队列的调度额度 |
+| `oldestDelayMillis` | 正常队列中最早到期的检查已等待的毫秒数，空队列为 0 |
 | `worker.lastScanAt`、`worker.lastSuccessfulScanAt` | 最近一次扫描、最近一次成功读取队列的开始时刻。空队列也算查询成功，暂无对应扫描时为 `null` |
 | `worker.dispatched`、`worker.expired`、`worker.held` | 调度器已写入的自动投递、过期、转人工确认次数。手动投递不计入 |
 | `worker.maxDispatchDelayMillis` | 成功写入的自动投递中，处理时刻相对计划时刻的最大延迟。尚无自动投递时为 0 |

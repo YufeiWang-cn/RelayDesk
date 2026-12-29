@@ -5,7 +5,7 @@ import ChannelIcon from './ChannelIcon.vue'
 import { deliveryReport, outstandingCsv, type Report } from './deliveryReport'
 import { channels, localTime, request, type Channel, type Task } from './relay'
 
-const props = defineProps<{ tasks: Task[], remote: boolean, revision: number, isolated: number }>()
+const props = defineProps<{ tasks: Task[], remote: boolean, revision: number, isolated: number, verifying: boolean }>()
 const emit = defineEmits<{ open: [id: string] }>()
 const selected = ref<Channel | 'ALL'>('ALL')
 const serverReport = shallowRef<Report>()
@@ -30,28 +30,47 @@ onBeforeUnmount(() => {
 })
 const report = computed(() => props.remote ? serverReport.value ?? deliveryReport([]) :
   deliveryReport(props.tasks, selected.value, props.isolated, utcDay.value))
-watch([selected, () => props.revision, () => props.remote, utcDay], async ([channel], previous, onCleanup) => {
+// Only a change of scope supersedes a response. While a report for this scope is
+// running, combine any number of changes into one subsequent read.
+watch([selected, () => props.remote, utcDay], ([channel, remote], previous, onCleanup) => {
   reportError.value = exportError.value = ''
-  if (channel !== previous?.[0]) {
-    expanded.value = ''
-    serverReport.value = undefined
-  }
-  if (!props.remote) { pending.value = false; return }
-  let stale = false
-  onCleanup(() => { stale = true })
-  pending.value = true
-  try {
-    const result = await request<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
-    if (stale) return
-    if (!result?.total || !result.retry || !result.expired || !Array.isArray(result.channels) ||
-      !Array.isArray(result.unresolved) || result.unresolved.some(row => row.recipients?.length !== row.remaining) ||
-      result.unresolved.reduce((sum, row) => sum + row.remaining, 0) !== result.total.remaining) {
-      throw new Error('投递统计与明细不一致，请刷新核对。')
+  if (channel !== previous?.[0]) expanded.value = ''
+  serverReport.value = undefined
+  pending.value = false
+  if (!remote) return
+
+  let current = true
+  let queued = false
+  const stop = watch(() => props.revision, async () => {
+    if (pending.value) {
+      queued = true
+      return
     }
-    serverReport.value = result
-  } catch (e) {
-    if (!stale) reportError.value = (e as Error).message
-  } finally { if (!stale) pending.value = false }
+    pending.value = true
+    do {
+      queued = false
+      try {
+        const result = await request<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
+        if (!current) return
+        if (!result?.total || !result.retry || !result.expired || !Array.isArray(result.channels) ||
+          !Number.isFinite(Date.parse(result.observedAt)) || !Number.isSafeInteger(result.isolated) || result.isolated < 0 ||
+          !Array.isArray(result.unresolved) || result.unresolved.some(row => row.recipients?.length !== row.remaining) ||
+          result.unresolved.reduce((sum, row) => sum + row.remaining, 0) !== result.total.remaining) {
+          throw new Error('投递统计与明细不一致，请刷新核对。')
+        }
+        serverReport.value = result
+        reportError.value = exportError.value = ''
+      } catch (e) {
+        if (!current) return
+        reportError.value = (e as Error).message
+      }
+    } while (queued)
+    pending.value = false
+  }, { immediate: true })
+  onCleanup(() => {
+    current = false
+    stop()
+  })
 }, { immediate: true })
 
 function downloadRemaining() {
@@ -98,6 +117,9 @@ const emptyTitle = computed(() => {
 <template>
   <div v-if="reportError" class="notice error" role="alert">未能更新分析。{{ reportError }} 请点击顶栏刷新数据。</div>
   <div v-if="remote && !serverReport && pending" class="empty" role="status">正在核对投递结果…</div>
+  <p v-if="pending && serverReport" class="notice external-update" role="status">
+    正在更新，当前展示和导出的是 {{ localTime(serverReport.observedAt, true) }} 的统计结果。
+  </p>
   <div v-if="!remote || serverReport" class="delivery-insights" :aria-busy="pending">
     <div class="overview">
       <section class="summary board" aria-label="送达概览" aria-live="polite">
@@ -179,10 +201,11 @@ const emptyTitle = computed(() => {
       <div class="section-title remaining-title">
         <h2>仍未送达的任务</h2>
         <span>{{ report.unresolved.length }} 个任务 · {{ total.remaining }} 人次</span>
-        <button v-if="total.remaining" type="button" class="btn" :disabled="pending || !!reportError || !!report.isolated || !!isolated"
+        <button v-if="total.remaining" type="button" class="btn" :disabled="verifying || !!reportError || !!report.isolated || !!isolated"
           @click="downloadRemaining"><Download :size="15"/>导出未送达名单</button>
       </div>
-      <p v-if="report.isolated || isolated" class="expiry-method">有异常记录待核对，汇总名单可能不完整，暂时无法导出。</p>
+      <p v-if="verifying" class="expiry-method">历史任务核验中，完成后可导出汇总名单。</p>
+      <p v-else-if="report.isolated || isolated" class="expiry-method">有异常记录待核对，汇总名单可能不完整，暂时无法导出。</p>
       <p v-else-if="exportError" class="notice error" role="alert">{{ exportError }}</p>
       <template v-if="report.unresolved.length">
         <div class="row-layout columns" aria-hidden="true">

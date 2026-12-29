@@ -50,7 +50,15 @@ public record Receipt(String recipient, ReceiptStatus status,
         return status == ReceiptStatus.WAITING ? new Receipt(recipient, ReceiptStatus.NOT_SENT) : this;
     }
 
+    // Apply today's rule only to live tasks. Final receipts are historical evidence.
+    public boolean matchesBlockRule() {
+        return BLOCKED_IDS.contains(recipient) == (status == ReceiptStatus.BLOCKED);
+    }
+
     Receipt dispatch(Channel channel, boolean retry) {
+        if (!matchesBlockRule()) {
+            throw new IllegalStateException("收件人拦截状态与规则不一致，已停止投递");
+        }
         if (status != ReceiptStatus.WAITING) {
             return this;
         }

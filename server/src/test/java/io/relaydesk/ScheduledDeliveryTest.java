@@ -248,32 +248,40 @@ class ScheduledDeliveryTest {
     @Test
     void anUnreadableSnapshotAndStaleRowsDoNotStarveLaterTasksOrPreventRecovery() {
         Task first = client.get(FIRST);
-        // Leave the entire first batch in the queue, with both a read error and rejected writes.
+        Task last = client.get(LAST);
+        scheduleTimers("healthy-", 1, DUE);
+        // Keep the known issue out of the scan, then damage one more row after startup.
         jdbc.sql("UPDATE message_task SET snapshot = '{' WHERE task_id = ?").param(FIRST).update();
         var worker = new ScheduledDelivery(client, clock);
         worker.run(null);
         assertThat(worker.snapshot().restoreFailures()).isOne();
+        jdbc.sql("UPDATE message_task SET snapshot = '{' WHERE task_id = ?").param(LAST).update();
         jdbc.sql("UPDATE message_task SET revision = revision + 1 WHERE seq BETWEEN 2 AND ?")
                 .param(TaskStore.BATCH_SIZE).update();
         assertThat(client.backlog(now).dueChecks()).isEqualTo(101);
+        assertThat(client.backlog(now).isolatedDueChecks()).isOne();
         runOneBatch(worker);
-        assertThat(client.get(LAST).status()).isEqualTo(SCHEDULED);
+        assertThat(client.get("healthy-1").status()).isEqualTo(SCHEDULED);
         assertThat(worker.snapshot().readFailures()).isOne();
         assertThat(worker.snapshot().conflicts()).isEqualTo(TaskStore.BATCH_SIZE - 1);
         assertThat(worker.snapshot().dispatched()).isZero();
         now = DUE.plusSeconds(2);
         worker.tick();
-        Task sent = client.get(LAST);
+        Task sent = client.get("healthy-1");
         assertThat(sent.status()).isEqualTo(COMPLETED);
         assertThat(client.get("timer-2").status()).isEqualTo(SCHEDULED);
 
         jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(client.write(first), FIRST).update();
+        jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(client.write(last), LAST).update();
         jdbc.sql("UPDATE message_task SET revision = ? WHERE seq BETWEEN 2 AND ?")
                 .params(first.version(), TaskStore.BATCH_SIZE).update();
+        client.recheckIsolated();
+        assertThat(client.backlog(now).isolatedDueChecks()).isZero();
         now = DUE.plusSeconds(4);
-        worker.tick();
+        worker.drain(() -> 0L);
         assertThat(client.get(FIRST)).isEqualTo(first.dispatchDue(now));
-        assertThat(client.get(LAST)).isEqualTo(sent);
+        assertThat(client.get(LAST)).isEqualTo(last.dispatchDue(now));
+        assertThat(client.get("healthy-1")).isEqualTo(sent);
         assertThat(client.list()).allMatch(task -> task.status() == COMPLETED);
     }
 }

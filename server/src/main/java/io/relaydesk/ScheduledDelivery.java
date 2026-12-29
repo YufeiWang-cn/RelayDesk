@@ -40,7 +40,7 @@ class ScheduledDelivery implements ApplicationRunner {
                 store.reconcileDueTime(entry);
             } catch (RuntimeException failure) {
                 stats.restoreFailed();
-                log.warn("Cannot restore task timer for {} ({})", entry.id(), failure.getClass().getSimpleName());
+                log.warn("Cannot restore task indexes for {} ({})", entry.id(), failure.getClass().getSimpleName());
             }
         });
     }

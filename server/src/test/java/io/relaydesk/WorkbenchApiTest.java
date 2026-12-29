@@ -118,6 +118,29 @@ class WorkbenchApiTest {
     }
 
     @Test
+    void reportTokenIgnoresOrdinaryDraftEditsButTracksDeliveryAndChangesToRetryAdvice() throws Exception {
+        String initial = store.reportToken();
+        String before = token();
+        Task t = save(draft("sample"));
+        t = store.replace(t.edit(1, "新标题", TemplateCatalog.require("arrival"), RECIPIENTS, NOW, AUTHOR), 1);
+        t = store.replace(t.apply(SUBMIT, 2, "", NOW, AUTHOR), 2);
+        t = store.replace(t.apply(APPROVE, 3, "", NOW, REVIEWER), 3);
+        t = store.replace(t.apply(CONFIRM, 4, "", NOW, VERIFIER), 4);
+        assertThat(token()).isNotEqualTo(before);
+        mvc.perform(summary()).andExpect(jsonPath("$.reportToken").value(initial));
+        Task source = store.replace(t.apply(DISPATCH, 5, "", NOW, AUTHOR), 5);
+        String delivered = store.reportToken();
+        assertThat(delivered).isNotEqualTo(initial);
+        Task retry = save(source.retryDraft("retry-sample", 6, NOW, AUTHOR));
+        String applied = store.reportToken();
+        assertThat(applied).isNotEqualTo(delivered);
+        store.replace(retry.apply(CANCEL, 1, "", NOW, AUTHOR), 1);
+        assertThat(store.reportToken()).isNotEqualTo(applied);
+        mvc.perform(summary()).andExpect(jsonPath("$.reportToken").value(store.reportToken()));
+        mvc.perform(get("/api/delivery-report")).andExpect(jsonPath("$.unresolved[0].followUp").value("可重新申请"));
+    }
+
+    @Test
     void reportMatchesEachFailureToItsOwnDeliveredRetryAndKeepsChannelComparisonsGlobal() throws Exception {
         Task source = save(deliver(draft("original")));
         Task first = save(source.retryDraft("withdrawn", source.version(), NOW, AUTHOR).apply(CANCEL, 1, "", NOW, AUTHOR));
@@ -183,6 +206,25 @@ class WorkbenchApiTest {
         mvc.perform(summary()).andExpect(jsonPath("$.isolated").value(0)).andExpect(jsonPath("$.all").value(2));
         mvc.perform(get("/api/delivery-report")).andExpect(jsonPath("$.isolated").value(0))
                 .andExpect(jsonPath("$.total.remaining").value(4));
+    }
+
+    @Test
+    void summaryCountsSeparateAwaitingBackfillFromConfirmedIssuesAndKeepLegacyTimersDiscoverable() throws Exception {
+        Task plan = approve(draft("legacy")).schedule(4, NOW.plusSeconds(60), NOW, AUTHOR);
+        jdbc.sql("""
+                INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at)
+                VALUES ('legacy', 'legacy', '{}', 5, ?, ?), ('broken', 'broken', '{}', 1, 'null', NULL)
+                """).params(store.write(plan), plan.scheduledAt().atOffset(ZoneOffset.UTC)).update();
+        save(draft("available"));
+        mvc.perform(summary()).andExpect(status().isOk()).andExpect(jsonPath("$.all").value(1))
+                .andExpect(jsonPath("$.pending").value(2)).andExpect(jsonPath("$.isolated").value(0));
+        mvc.perform(get("/api/task-diagnostics")).andExpect(jsonPath("$.isolatedCount").value(0));
+        assertThat(store.dueIds(plan.scheduledAt())).containsExactly("legacy");
+        new ScheduledDelivery(store, Clock.fixed(NOW, ZoneOffset.UTC)).run(null);
+        mvc.perform(summary()).andExpect(status().isOk()).andExpect(jsonPath("$.all").value(2))
+                .andExpect(jsonPath("$.pending").value(0)).andExpect(jsonPath("$.isolated").value(1));
+        mvc.perform(get("/api/task-diagnostics")).andExpect(jsonPath("$.isolatedCount").value(1))
+                .andExpect(jsonPath("$.items[0].id").value("broken"));
     }
 
     @Test

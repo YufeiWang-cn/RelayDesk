@@ -9,11 +9,11 @@ import { beginDraftRequest, draftChanges, findDraftRequest, finishDraftRequest }
 import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
-  externalUpdate: boolean
+  externalUpdate: boolean, storageUnavailable: boolean
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
   actor: Actor, draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
-const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [edit?: Task] }>()
+const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [edit?: Task], writing: [task?: Task] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
 const original = props.draft
 const title = ref(original?.title ?? '')
@@ -125,6 +125,7 @@ async function submit(recover = false) {
   let pending: Pending | undefined
   try {
     if (original) {
+      emit('writing', original)
       const task = await request<Task>('tasks/' + encodeURIComponent(original.id) + '/edit', {
         actor, body: { ...body, version: original.version },
       })
@@ -179,7 +180,10 @@ async function submit(recover = false) {
       }
       emit('conflict', original)
     }
-  } finally { busy.value = false }
+  } finally {
+    if (original) emit('writing')
+    busy.value = false
+  }
 }
 </script>
 
@@ -262,6 +266,7 @@ async function submit(recover = false) {
     <RecipientGroups v-if="canCreate(actor)" v-show="!review" :actor="actor" :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
       @append="recipients = $event.join(', '); error = ''"/>
     <template #footer>
+      <p v-if="original && storageUnavailable && (busy || stale)" class="hint">浏览器无法暂存待核对状态，请勿刷新页面。</p>
       <div v-if="error" class="notice error" role="alert"><CircleAlert/>{{ error }}</div>
       <template v-if="stale && loadError">
         <div class="notice error" role="alert"><CircleAlert/>{{ loadError }}</div>

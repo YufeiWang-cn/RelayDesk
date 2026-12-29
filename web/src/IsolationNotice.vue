@@ -9,6 +9,10 @@ const reasons = {
   UNREADABLE_SNAPSHOT: '任务内容无法读取',
   ID_MISMATCH: '任务编号不一致',
   VERSION_MISMATCH: '任务版本不一致',
+  PROJECTION_FAILED: '摘要或排期索引写入失败，等待后台复查',
+  INVALID_ORIGIN: '关联任务编号不符合存储要求',
+  BODY_DATE_MISMATCH: '正文日期与保存的模板信息不一致',
+  BLOCKED_RECIPIENT_MISMATCH: '收件人拦截状态与投递规则不一致',
 }
 interface Item { id: string, code: keyof typeof reasons }
 const items = ref<Item[]>([])

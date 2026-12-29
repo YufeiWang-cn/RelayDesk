@@ -16,6 +16,8 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 
 [五人演练](../web/e2e/walkthrough.spec.ts) 使用本地服务，按演练前后的差值核对短信统计。首发应增加 4 次尝试、3 次送达、1 次失败，另有 1 位被拦截。重试后应增加 1 次恢复，首发失败 CSV 的内容应逐字节保持不变。
 
+**验证打包**　使用独立副本，在构建前端之前执行 `mvn -f server/pom.xml -Pweb validate`，应提示缺少控制台资源。构建前端后再执行应成功。依次测试缺少入口引用的文件、源码比构建产物新两种情况，都应停止打包。重新构建后运行 `-Pweb clean verify`，核对最终 JAR 中的文件与 `web/dist` 一致。见[静态资源校验](../server/build-support/CheckWeb.java)。
+
 | 验证方式 | 可以核对什么 |
 | --- | --- |
 | [Playwright 与本地服务](../web/playwright.config.ts) | Playwright 启动端口 `18479` 的应用，使用内存 H2。浏览器通过 HTTP 操作本地服务，各渠道均模拟投递。 |
@@ -66,6 +68,7 @@ npm --prefix web run test:e2e -- pagination.spec.ts isolation.spec.ts
 | --- | --- | --- |
 | 摘要筛选、翻页与关联申请 | 首屏只返回 8 条摘要，按名称和编号跨页查找，打开详情才读取关联快照，失效版本无法修改摘要。 | [工作台接口](../server/src/test/java/io/relaydesk/WorkbenchApiTest.java) · [浏览器](../web/e2e/workbench.spec.ts) |
 | 升级旧库时摘要回填失败 | 暂时禁止写入摘要，模拟无排期的旧草稿首次回填失败。恢复写入后，后台复查能让任务重新出现在列表，更新变更标识且保留原版本。 | [分页和恢复](../server/src/test/java/io/relaydesk/TaskPageTest.java) |
+| 旧库待核验、隔离和索引写入失败 | 待核验与已隔离分别计数，无法投影的来源编号保留原因。连续写入失败时，同批已修复的正常任务仍能恢复显示。 | [复查和回填](../server/src/test/java/io/relaydesk/TaskPageTest.java) · [工作台计数](../server/src/test/java/io/relaydesk/WorkbenchApiTest.java) |
 | 筛选失败、详情迟到或跨过 UTC 午夜 | 隐藏与当前筛选不符的行，保留编辑内容和关闭操作。即使任务没有写入，跨日后也重新核对重试资格。 | [工作台操作与跨日](../web/e2e/workbenchNavigation.spec.ts) |
 | 8 条任务一起送审 | 一个变更标识触发一次当前页查询，8 条状态同时更新。 | [批量变更](../web/e2e/workbench.spec.ts) |
 | 创建响应丢失，原记录随后被隔离 | 409 带隔离错误码，恢复后复用同一请求标识，只保留原任务。 | [隔离重放](../web/e2e/retry.spec.ts) |
@@ -78,15 +81,17 @@ npm --prefix web run test:e2e -- pagination.spec.ts isolation.spec.ts
 
 对无日期的旧活动确认，验证未确认时无法新建重试、重新申请、排期或手动发送。变更发送时间后页面清除勾选。见[接口校验](../server/src/test/java/io/relaydesk/LegacyEventApiTest.java)和[排期确认](../web/e2e/legacyEvent.spec.ts)。
 
-隔离测试覆盖单条损坏记录、V2 活动及调研缺少日期或日期不合法、内置样例启动和到期索引恢复。页面显示隔离数量与原因，正常任务仍可查看。修复后重新检查，异常提示随成功的读取结果更新。见[隔离提示回归](../web/e2e/isolation.spec.ts)。
+隔离测试覆盖单条损坏记录、V2 活动及调研缺少日期或正文日期与变量不一致、固定拦截状态丢失，以及原排期索引恢复。真实 V1 和历史终态回执保持可读。[日期和回执恢复](../server/src/test/java/io/relaydesk/DeliveryRecoveryTest.java) · [隔离提示](../web/e2e/isolation.spec.ts)
 
 | 场景 | 预期结果 | 验证入口 |
 | --- | --- | --- |
 | 详情停在「待发送」筛选，等待本地服务到期投递 | 排期期间不能手动发送。只出现一次 `SYSTEM` 投递事件，时间不早于计划时间。页面切回全部回执并启用下载。 | [实际定时投递](../web/e2e/schedule.spec.ts) |
 | 设置排期或撤销时丢失响应 | 先读回任务核对。旧版本、缺少回执或回执与终态不符的响应不能自动解除「待核对」。核对未提交、迟到提交和并发决定三种情况。 | [排期核对](../web/e2e/uncertain.spec.ts) |
+| 保持「待核对」时整页重载 | 仍为原版本时保持锁定，等待时间不重新起算。无法使用会话存储时提示不要重载。 | [中断后重载](../web/e2e/uncertain.spec.ts) |
 | 确认页跨过 UTC 零点，或服务错过投递窗口 | 模拟页面跨日后确认按钮停用。服务端优先检查正文日期，仍有效时才按最大延迟决定投递、过期或等待人工确认。 | [浏览器时钟与时区](../web/e2e/policy.spec.ts) · [领域边界](../server/src/test/java/io/relaydesk/domain/TaskTest.java) |
 | 重启时存在历史任务或已撤销的排期 | 恢复缺失的日期索引，已取消和已撤销的排期不再触发。同一批次跨过零点时按每条任务的处理时间判断。 | [调度恢复](../server/src/test/java/io/relaydesk/FileRecoveryTest.java) |
 | 积压与轮转 | 201 条任务在预算允许时连续处理。501 条达到每轮 5 批上限后保留游标。临近截止时避免默认推荐最后一秒。 | [调度](../server/src/test/java/io/relaydesk/ScheduledDeliveryTest.java) · [排期](../web/e2e/policy.spec.ts) |
+| 500 条已隔离的到期任务排在健康提醒之前 | 延迟 299 秒的健康提醒能在第一轮完成检查。隔离项不占用正常批次，恢复后重新按原时间判定。 | [调度队列与恢复](../server/src/test/java/io/relaydesk/TaskPageTest.java) |
 | 同时到期 101 条提醒，取出前 100 条后取消一条 | 分别在读快照前、条件写入前取消。第 101 条在延迟 299 秒时完成，到 301 秒仍只投递一次。首批全部无法处理时，后续任务仍可执行，修复后回扫首批。 | [调度批次与并发](../server/src/test/java/io/relaydesk/ScheduledDeliveryTest.java) |
 | 另一个标签页撤销、取消或重设排期 | 原页面读回新版本后，详情状态与服务端一致，旧版成功提示消失。 | [跨标签核对](../web/e2e/schedule.spec.ts) |
 | 本地时间重复或不存在 | 纽约秋季回拨时分别核对两次 01:30 对应的 UTC 时刻。春季跳时期间拒绝不存在的时间。 | [夏令时排期](../web/e2e/timezone.spec.ts) |
@@ -105,6 +110,8 @@ npm --prefix web run test:e2e -- pagination.spec.ts isolation.spec.ts
 | --- | --- | --- |
 | 失败项重试后回看首发 | 仅原任务的失败项进入新草稿，重新审核。两份任务各自保留正文、回执和事件。 | [重试与历史](../web/e2e/desk.spec.ts) · [任务模型](../server/src/main/java/io/relaydesk/domain/Task.java) |
 | 并发重新申请或响应丢失 | 同一来源、类型和代次只生成一份草稿。重放返回直接下一次申请的最新快照。 | [申请历史与丢包](../web/e2e/reapply.spec.ts) · [并发申请](../server/src/test/java/io/relaydesk/TaskApiTest.java) |
+| 其他页面已重新申请或修改申请 | 界面核对关联历史，打开最新代。确认期间禁用会丢失输入的跳转，关联请求失败可在弹窗内直接重试。 | [申请历史与弹窗](../web/e2e/familyUpdates.spec.ts) |
+| 报表慢于轮询周期，同时持续更新任务 | 先展示第一份完整统计，再合并后续刷新。普通草稿操作不触发重新统计，切换通道后迟到的结果不能覆盖当前数据。 | [报表刷新](../web/e2e/reportRefresh.spec.ts) · [变更标识](../server/src/test/java/io/relaydesk/WorkbenchApiTest.java) |
 | 同一编号在多个任务中失败 | 按原任务、通道和收件人匹配恢复记录。拦截和重试不增加首发尝试数。 | [筛选本地服务返回的任务](../web/e2e/insights.spec.ts) · [预设回执组合](../web/e2e/outcomes.spec.ts) |
 | 下载过程中切换筛选，或收到 HTML 错误页 | 文件仍按点击时的筛选生成。错误页不会保存为 CSV，可重新下载。 | [下载测试](../web/e2e/export.spec.ts) |
 | 导出期间查看操作记录，或跨标签页继续旧版驳回 | 按原筛选完成下载，旧版驳回返回冲突且不改变已生效的审批。 | [切换页签与审批冲突](../web/e2e/exportTabs.spec.ts) |

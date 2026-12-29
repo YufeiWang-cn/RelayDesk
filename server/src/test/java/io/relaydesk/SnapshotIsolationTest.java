@@ -142,12 +142,17 @@ class SnapshotIsolationTest {
         var worker = new ScheduledDelivery(store, Clock.fixed(midnight, ZoneOffset.UTC));
         worker.run(null);
         worker.tick();
-        assertThat(worker.snapshot().readFailures()).isOne();
+        worker.tick();
+        // A known bad snapshot stays visible to diagnostics without repeatedly entering the dispatch queue.
+        assertThat(worker.snapshot().readFailures()).isZero();
+        assertThat(store.backlog(midnight)).isEqualTo(new TaskStore.Backlog(0, 0, 1));
         assertThat(snapshot(task.id())).isEqualTo(damaged.toString());
         assertThat(store.diagnostics().items()).contains(
                 new SnapshotIsolation.Item(task.id(), SnapshotIsolation.Code.UNREADABLE_SNAPSHOT));
         jdbc.sql("UPDATE message_task SET snapshot = ? WHERE task_id = ?").params(store.write(task), task.id()).update();
         store.recheckIsolated();
+        assertThat(store.backlog(midnight).isolatedDueChecks()).isZero();
+        assertThat(store.dueIds(midnight)).contains(task.id());
         worker.tick();
         assertThat(store.checked(task.id()).status()).isEqualTo(EXPIRED);
         assertThat(worker.snapshot().dispatched()).isZero();

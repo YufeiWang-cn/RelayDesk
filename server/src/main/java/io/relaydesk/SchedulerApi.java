@@ -7,7 +7,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class SchedulerApi {
-    record Health(Instant observedAt, long dueChecks, long oldestDelayMillis, SchedulerStats.Snapshot worker) {}
+    record Health(Instant observedAt, long dueChecks, long oldestDelayMillis, long isolatedDueChecks,
+                  SchedulerStats.Snapshot worker) {}
 
     private final TaskStore store;
     private final ScheduledDelivery delivery;
@@ -23,6 +24,6 @@ class SchedulerApi {
     Health health() {
         Instant now = clock.instant();
         var queue = store.backlog(now);
-        return new Health(now, queue.dueChecks(), queue.oldestDelayMillis(), delivery.snapshot());
+        return new Health(now, queue.dueChecks(), queue.oldestDelayMillis(), queue.isolatedDueChecks(), delivery.snapshot());
     }
 }

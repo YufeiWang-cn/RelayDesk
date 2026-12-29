@@ -15,6 +15,7 @@ const counters = [...outcomes, ...failures]
 interface Snapshot {
   observedAt: string
   dueChecks: number
+  isolatedDueChecks?: number
   oldestDelayMillis: number
   worker: Record<typeof counters[number][0], number> & {
     lastScanAt: string | null
@@ -39,7 +40,7 @@ function valid(data: Snapshot) {
   return worker && validTime(data.observedAt) &&
     (worker.lastScanAt === null || validTime(worker.lastScanAt)) &&
     (worker.lastSuccessfulScanAt === null || validTime(worker.lastSuccessfulScanAt)) &&
-    [data.dueChecks, data.oldestDelayMillis, worker.maxDispatchDelayMillis, ...counters.map(([key]) => worker[key])]
+    [data.dueChecks, data.isolatedDueChecks ?? 0, data.oldestDelayMillis, worker.maxDispatchDelayMillis, ...counters.map(([key]) => worker[key])]
       .every(n => Number.isSafeInteger(n) && n >= 0)
 }
 
@@ -142,7 +143,9 @@ onBeforeUnmount(() => {
           </dl>
         </div>
       </div>
-      <p class="caption">待检查项包含已到发送时间的排期和正文已到期的任务。</p>
+      <p class="caption">待检查项包含已到发送时间的排期和正文已到期的任务。
+        <span v-if="snapshot.isolatedDueChecks" data-scheduler="isolatedDueChecks" class="problem">另有 {{ snapshot.isolatedDueChecks }} 项到期检查已隔离，由后台单独复查。</span>
+      </p>
       <details>
         <summary>
           <span>调度明细 <ChevronDown :size="15" aria-hidden="true"/></span>

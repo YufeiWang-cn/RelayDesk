@@ -11,10 +11,16 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Retain only database keys. Diagnostics never expose the offending JSON or parser messages. */
 final class SnapshotIsolation {
-    enum Code { UNREADABLE_SNAPSHOT, ID_MISMATCH, VERSION_MISMATCH }
+    enum Code {
+        UNREADABLE_SNAPSHOT, ID_MISMATCH, VERSION_MISMATCH, INVALID_ORIGIN, PROJECTION_FAILED,
+        BODY_DATE_MISMATCH, BLOCKED_RECIPIENT_MISMATCH
+    }
+    // These are the saved V2 suffixes. The rest of the historical prose can differ from today's catalog.
+    private static final Pattern DATED_END = Pattern.compile("(活动日期|调研截止日期)：([0-9]{4}-[0-9]{2}-[0-9]{2})。\\z");
     record Item(String id, Code code) {}
     record Report(int isolatedCount, List<Item> items) {}
 
@@ -41,7 +47,7 @@ final class SnapshotIsolation {
     Check read(TaskStore.IndexedTask row) {
         Check result = inspect(row);
         // Keep both timer and summary repairs queued until the conditional write succeeds.
-        if (result.error() != null ||
+        if (result.error() != null || row.issue() != null ||
                 !Objects.equals(row.due() == null ? null : row.due().toInstant(), result.task().nextCheckAt()) ||
                 !TaskStore.Projection.of(result.task()).equals(row.projection())) {
             remember(row.id());
@@ -53,38 +59,51 @@ final class SnapshotIsolation {
         Task task;
         try {
             task = json.readValue(row.snapshot(), Task.class);
-            if (task == null || !consistentDate(task) || !consistentReceipts(task)) {
-                return new Check(null, Code.UNREADABLE_SNAPSHOT);
-            }
+            if (task == null) return new Check(null, Code.UNREADABLE_SNAPSHOT);
+            Code error = dateError(task);
+            if (error == null) error = receiptError(task);
+            if (error != null) return new Check(null, error);
             // Some invalid calendar values only surface when deriving the next check.
             task.nextCheckAt();
         } catch (JsonProcessingException | DateTimeException | IllegalArgumentException invalid) {
             return new Check(null, Code.UNREADABLE_SNAPSHOT);
         }
+        if (invalidOrigin(task.sourceTaskId()) || invalidOrigin(task.revisionOf())) return new Check(null, Code.INVALID_ORIGIN);
         if (!row.id().equals(task.id())) return new Check(null, Code.ID_MISMATCH);
         if (row.revision() != task.version()) return new Check(task, Code.VERSION_MISMATCH);
         return new Check(task, null);
     }
 
-    // Validate the stored format, not today's date. Expired history and V1 prose remain readable.
-    private static boolean consistentDate(Task task) {
+    private static boolean invalidOrigin(String id) {
+        return id != null && (id.isBlank() || id.length() > 40);
+    }
+
+    private static Code dateError(Task task) {
         Template.DateVariable field = switch (task.templateId()) {
             case "event" -> Template.EVENT_DATE;
             case "survey" -> Template.DEADLINE;
             default -> null;
         };
-        if (field == null || task.templateVersion() == 1) return task.variables().isEmpty();
+        if (field == null) return task.variables().isEmpty() ? null : Code.UNREADABLE_SNAPSHOT;
+        var ending = DATED_END.matcher(task.content());
+        if (task.templateVersion() == 1) {
+            if (!task.variables().isEmpty()) return Code.UNREADABLE_SNAPSHOT;
+            // A missing version and missing variables are normalized to V1 on legacy reads.
+            return ending.find() ? Code.BODY_DATE_MISMATCH : null;
+        }
         String date = task.variables().get(field.key());
         if (task.variables().size() != 1 || date == null || !date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
-            return false;
+            return Code.UNREADABLE_SNAPSHOT;
         }
         LocalDate.parse(date);
-        return true;
+        return ending.find() && ending.group(1).equals(field.label()) && ending.group(2).equals(date)
+                ? null : Code.BODY_DATE_MISMATCH;
     }
 
     // Match the workbench's receipt rules after normalizing legacy terminal snapshots.
-    private static boolean consistentReceipts(Task task) {
+    private static Code receiptError(Task task) {
         for (var receipt : task.receipts()) {
+            if (!task.status().isTerminal() && !receipt.matchesBlockRule()) return Code.BLOCKED_RECIPIENT_MISMATCH;
             ReceiptStatus status = receipt.status();
             if (status == ReceiptStatus.BLOCKED) continue;
             boolean consistent = switch (task.status()) {
@@ -92,9 +111,9 @@ final class SnapshotIsolation {
                 case EXPIRED, CANCELLED, REJECTED -> status == ReceiptStatus.NOT_SENT;
                 default -> status == ReceiptStatus.WAITING;
             };
-            if (!consistent) return false;
+            if (!consistent) return Code.UNREADABLE_SNAPSHOT;
         }
-        return true;
+        return null;
     }
 
     private synchronized void remember(String id) {

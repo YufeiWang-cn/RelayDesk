@@ -4,7 +4,8 @@ import { ArrowRight, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Clock,
 import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
-import { canRequestAgain, generation, isSuccessor } from './attempts'
+import { applications, canRequestAgain, generation, isSuccessor } from './attempts'
+import { readFamily } from './workbench'
 import { contentDate, delayLimit, expiresAt, policySummary, scheduleWindow } from './deliveryPolicy'
 import { localInput, localScheduleChoices, offsetSuffix, utcOffset } from './localSchedule'
 import Panel from './Panel.vue'
@@ -17,12 +18,13 @@ import {
 } from './relay'
 
 const props = defineProps<{
-  externalUpdate: boolean
+  externalUpdate: boolean, remote: boolean, linkError?: string, storageUnavailable: boolean, pendingSince?: number
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
   previousVersion?: Task, revisionTask?: Task, attempts: Task[], unverified: boolean
 }>()
 const emit = defineEmits<{
-  changed: [task: Task], created: [task: Task], open: [id: string], uncertain: [id: string],
+  changed: [task: Task], created: [task: Task, family?: Task[]], open: [id: string], uncertain: [task: Task],
+  writing: [task?: Task], retryLink: [],
   edit: [], close: [], conflict: [],
 }>()
 type Operation = Action | 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
@@ -214,7 +216,8 @@ watch(() => props.unverified, (locked, _, onCleanup) => {
   observedSameVersion.value = false
   resumeReady.value = false
   if (!locked) return
-  const timer = window.setTimeout(() => { resumeReady.value = true }, 5000)
+  const remaining = Math.max(0, 5000 - (Date.now() - (props.pendingSince ?? Date.now())))
+  const timer = window.setTimeout(() => { resumeReady.value = true }, remaining)
   onCleanup(() => window.clearTimeout(timer))
 }, { immediate: true })
 async function reconcile(acceptCurrent = false) {
@@ -240,6 +243,20 @@ async function reconcile(acceptCurrent = false) {
     error.value = '暂时无法核对，请检查本地服务后重试。'
   } finally { busy.value = false }
 }
+async function openApplication(saved: Task) {
+  if (!props.remote) {
+    emit('created', saved)
+    return
+  }
+  // An idempotent POST may return a cancelled early generation, even after later applications.
+  // Read the latest generation and its own children before displaying the next actions.
+  let family = await readFamily(saved.id, saved.version)
+  const field = saved.sourceTaskId ? 'sourceTaskId' : 'revisionOf'
+  const latest = applications(family, field, saved[field]!).at(-1)
+  if (!latest) throw new Error('关联申请信息不完整。')
+  if (latest.id !== saved.id) family = await readFamily(latest.id, latest.version)
+  emit('created', family.find(t => t.id === latest.id)!, family)
+}
 async function run(action: Operation) {
   syncClock()
   if (!allowed(action) || busy.value || props.loading || stale.value || props.unverified || confirm.value !== action || missingEventCheck.value) return
@@ -254,6 +271,8 @@ async function run(action: Operation) {
   }
   if (action === 'SCHEDULE' && scheduleExpired.value) return
   busy.value = true
+  const derived = action === 'RETRY_DRAFT' || action === 'REVISION' || action === 'REAPPLY'
+  if (!derived) emit('writing', props.task)
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
     const version = props.task.version
@@ -262,7 +281,7 @@ async function run(action: Operation) {
         actor: actor.value, eventConfirmed: checkedEvent, body: { version, generation: generation(props.task) },
       })
       if (!validSnapshot(successor) || !isSuccessor(props.task, successor)) throw new ApiError('重新申请结果待核对。', 0)
-      emit('created', successor)
+      await openApplication(successor)
       return
     }
     if (action === 'RETRY_DRAFT' || action === 'REVISION') {
@@ -274,7 +293,7 @@ async function run(action: Operation) {
       if (!validSnapshot(draft) || (revision ? draft.revisionOf : draft.sourceTaskId) !== props.task.id) {
         throw new ApiError('关联任务待核对。', 0)
       }
-      emit('created', draft)
+      await openApplication(draft)
       return
     }
     const task = action === 'SCHEDULE'
@@ -291,15 +310,15 @@ async function run(action: Operation) {
     nextTick(() => resultMessage.value?.focus())
   } catch (e) {
     error.value = (e as Error).message
-    if (e instanceof ApiError && e.uncertainWrite) {
+    if ((e instanceof ApiError && e.uncertainWrite) || (derived && !(e instanceof ApiError))) {
       confirm.value = null
-      if (action === 'RETRY_DRAFT' || action === 'REVISION' || action === 'REAPPLY') {
+      if (derived) {
         checkingReapplication = action === 'REAPPLY'
         stale.value = true
         error.value += ' 请核对关联任务。'
         emit('conflict')
       } else {
-        emit('uncertain', props.task.id)
+        emit('uncertain', props.task)
         await reconcile()
       }
     } else if (e instanceof ApiError && e.status === 409) {
@@ -309,6 +328,7 @@ async function run(action: Operation) {
       emit('conflict')
     }
   } finally {
+    if (!derived) emit('writing')
     busy.value = false
   }
 }
@@ -368,14 +388,14 @@ async function run(action: Operation) {
       <p v-if="!unverified && policyNotice" class="policy-notice" role="status">{{ policyNotice }}</p>
       <div v-if="task.sourceTaskId" class="task-source">
         <span :title="sourceTask?.title">来源任务 · {{ sourceTask?.title || task.sourceTaskId }}</span>
-        <button v-if="sourceTask" class="text-btn" :disabled="busy || loading" @click="emit('open', sourceTask.id)">
+        <button v-if="sourceTask" class="text-btn" :disabled="busy || loading || !!confirm" @click="emit('open', sourceTask.id)">
           查看原任务 <ArrowRight :size="14"/>
         </button>
       </div>
       <template v-else-if="task.revisionOf">
         <div class="task-source">
           <span :title="previousVersion?.title">上一版 · {{ task.revisionOf }}</span>
-          <button v-if="previousVersion" class="text-btn" :disabled="busy || loading" @click="emit('open', previousVersion.id)">
+          <button v-if="previousVersion" class="text-btn" :disabled="busy || loading || !!confirm" @click="emit('open', previousVersion.id)">
             查看上一版 <ArrowRight :size="14"/>
           </button>
         </div>
@@ -441,6 +461,11 @@ async function run(action: Operation) {
       </section>
     </div>
     <template #footer>
+      <div v-if="linkError" class="notice error" role="alert">
+        <CircleAlert/>无法打开关联任务。{{ linkError }}
+        <button class="text-btn" :disabled="busy || loading || !!confirm" @click="emit('retryLink')">重试打开关联任务</button>
+      </div>
+      <p v-if="storageUnavailable && (busy || unverified)" class="hint">浏览器无法暂存待核对状态，请勿刷新页面。</p>
       <div v-if="unverified" class="notice error" role="alert">
         <CircleAlert/>操作结果待核对，当前显示上次记录。{{ busy ? '正在查询…' : error }}
         <button v-if="!busy" class="text-btn" :disabled="loading" @click="reconcile()">重试刷新</button>

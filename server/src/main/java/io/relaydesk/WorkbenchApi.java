@@ -25,7 +25,7 @@ class WorkbenchApi {
     record Summary(String id, long version, String title, Channel channel, Status status, Instant createdAt,
                    Instant scheduledAt, int recipientCount) {}
     record Page(List<Summary> rows, int page, int total, int all, int audit, int approved, int completed,
-                int isolated, String token) {}
+                int isolated, int pending, String token, String reportToken) {}
     private final TaskStore store;
     private final JdbcClient jdbc;
     private final Clock clock;
@@ -80,12 +80,15 @@ class WorkbenchApi {
         }
         // Capture before the first read so a concurrent commit can only cause an extra refresh.
         String token = store.changeToken();
+        String reportToken = store.reportToken();
         int[] counts = jdbc.sql("""
-                SELECT COUNT(summary_stage), COUNT(*) - COUNT(summary_stage),
+                SELECT COUNT(summary_stage), COUNT(summary_issue),
                     COUNT(CASE WHEN summary_stage IN ('PENDING','REVIEW') THEN 1 END),
                     COUNT(CASE WHEN summary_stage = 'APPROVED' THEN 1 END),
-                    COUNT(CASE WHEN summary_stage = 'COMPLETED' THEN 1 END) FROM message_task
-                """).query((rs, i) -> new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4), rs.getInt(5)}).single();
+                    COUNT(CASE WHEN summary_stage = 'COMPLETED' THEN 1 END),
+                    COUNT(CASE WHEN summary_stage IS NULL AND summary_issue IS NULL THEN 1 END) FROM message_task
+                """).query((rs, i) -> new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4),
+                        rs.getInt(5), rs.getInt(6)}).single();
         int total = args.isEmpty() && stage == null ? counts[0]
                 : jdbc.sql("SELECT COUNT(*) FROM message_task" + where).params(args).query(Integer.class).single();
         page = Math.min(page, Math.max(1, (total - 1) / size + 1));
@@ -100,7 +103,8 @@ class WorkbenchApi {
                     status, rs.getObject(6, OffsetDateTime.class).toInstant(),
                     status == Status.SCHEDULED ? rs.getObject(7, OffsetDateTime.class).toInstant() : null, rs.getInt(8));
         }).list();
-        return fresh(new Page(rows, page, total, counts[0], counts[2], counts[3], counts[4], counts[1], token));
+        return fresh(new Page(rows, page, total, counts[0], counts[2], counts[3], counts[4], counts[1], counts[5],
+                token, reportToken));
     }
 
     private static int number(String value, int fallback, int max) {

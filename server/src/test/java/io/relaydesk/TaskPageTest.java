@@ -121,6 +121,82 @@ class TaskPageTest {
     }
 
     @Test
+    void isolatedTimersDoNotUseTheFiveBatchBudgetAndRepairedRowsRejoinFromTheirSnapshot() {
+        int capacity = TaskStore.BATCH_SIZE * ScheduledDelivery.MAX_BATCHES_PER_TICK;
+        sql.batchUpdate("""
+                INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at)
+                VALUES (?, ?, '{}', 5, 'null', ?)
+                """, IntStream.rangeClosed(1, capacity).boxed().toList(), TaskStore.BATCH_SIZE, (ps, n) -> {
+            ps.setString(1, "bad-" + n);
+            ps.setString(2, "bad-" + n);
+            ps.setObject(3, DUE.minusSeconds(30).atOffset(ZoneOffset.UTC));
+        });
+        Instant start = DUE.minusSeconds(30);
+        Task healthy = Task.create("healthy", "到站提醒", TemplateCatalog.require("arrival"), List.of("demo-007"),
+                        start, AUTHOR).apply(Action.SUBMIT, 1, "", start, AUTHOR)
+                .apply(Action.APPROVE, 2, "", start, REVIEWER).apply(Action.CONFIRM, 3, "", start, VERIFIER)
+                .schedule(4, DUE, start, AUTHOR);
+        store.insert(healthy.id(), "{}", healthy);
+        Clock clock = Clock.fixed(DUE.plusSeconds(299), ZoneOffset.UTC);
+        var worker = new ScheduledDelivery(store, clock);
+        var scheduler = new SchedulerApi(store, worker, clock);
+        // Discover the bad rows then rotate through them in the recovery queue.
+        assertThat(store.listing().isolatedCount()).isEqualTo(capacity);
+        for (int i = 0; i < ScheduledDelivery.MAX_BATCHES_PER_TICK; i++) store.recheckIsolated();
+        assertThat(scheduler.health().dueChecks()).isOne();
+        assertThat(scheduler.health().oldestDelayMillis()).isEqualTo(299_000);
+        assertThat(scheduler.health().isolatedDueChecks()).isEqualTo(capacity);
+        worker.drain(() -> 0L);
+        assertThat(worker.snapshot().readFailures()).isZero();
+        assertThat(store.checked("healthy")).isEqualTo(healthy.dispatchDue(clock.instant()));
+        assertThat(scheduler.health().dueChecks()).isZero();
+
+        String restored = "bad-" + capacity;
+        sql.update("UPDATE message_task SET snapshot = ? WHERE task_id = ?",
+                store.write(healthy).replace("healthy", restored), restored);
+        store.recheckIsolated();
+        assertThat(store.dueIds(DUE.minusNanos(1))).isEmpty();
+        assertThat(store.dueIds(DUE)).containsExactly(restored);
+        assertThat(scheduler.health().isolatedDueChecks()).isEqualTo(capacity - 1);
+        worker.tick();
+        assertThat(worker.snapshot().dispatched()).isEqualTo(2);
+        assertThat(scheduler.health().dueChecks()).isZero();
+    }
+
+    @Test
+    void recoveryContinuesPastBothInvalidOriginsAndPersistentWriteFailures() {
+        seedRange(2, 4);
+        String valid = sql.queryForObject("SELECT snapshot FROM message_task WHERE task_id='timer-2'", String.class);
+        sql.update("UPDATE message_task SET snapshot='null' WHERE task_id='timer-2'");
+        var bad = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(
+                Task.create("timer-3", "旧申请", TemplateCatalog.require("arrival"), List.of("demo-007"), DUE, AUTHOR));
+        bad.put("sourceTaskId", "x".repeat(41));
+        sql.update("UPDATE message_task SET snapshot=? WHERE task_id='timer-3'", bad.toString());
+        sql.execute("ALTER TABLE message_task ADD CONSTRAINT block_one CHECK (task_id <> 'timer-4' OR summary_stage IS NULL)");
+        var clock = Clock.fixed(DUE, ZoneOffset.UTC);
+        var worker = new ScheduledDelivery(store, clock);
+        worker.run(null);
+        assertThat(worker.snapshot().restoreFailures()).isEqualTo(3);
+        sql.update("UPDATE message_task SET snapshot=? WHERE task_id='timer-2'", valid);
+        var api = new WorkbenchApi(store, jdbc, clock);
+        var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            store.recheckIsolated();
+            var page = api.page(params).getBody();
+            assertThat(page.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("timer-2");
+            assertThat(page.isolated()).isEqualTo(2);
+            assertThat(page.pending()).isZero();
+            assertThat(store.diagnostics().items()).containsExactlyInAnyOrder(
+                    new SnapshotIsolation.Item("timer-4", SnapshotIsolation.Code.PROJECTION_FAILED),
+                    new SnapshotIsolation.Item("timer-3", SnapshotIsolation.Code.INVALID_ORIGIN));
+        }
+        sql.execute("ALTER TABLE message_task DROP CONSTRAINT block_one");
+        store.recheckIsolated();
+        assertThat(api.page(params).getBody().all()).isEqualTo(2);
+        assertThat(store.diagnostics().isolatedCount()).isOne();
+    }
+
+    @Test
     void aFailedSummaryBackfillIsRetriedEvenWhenThereIsNoTimerToRepair() {
         seedRange(2, 2);
         sql.execute("ALTER TABLE message_task ADD CONSTRAINT block_backfill CHECK (summary_stage IS NULL)");
@@ -144,6 +220,18 @@ class TaskPageTest {
         int reads = mapper.reads;
         store.recheckIsolated();
         assertThat(mapper.reads).isEqualTo(reads);
+    }
+
+    @Test
+    void deliveryReportDoesNotDecodeUnrelatedDraftsAndSchedules() {
+        seedRange(1, ROWS);
+        Clock clock = Clock.fixed(DUE.minusSeconds(1), ZoneOffset.UTC);
+        new ScheduledDelivery(store, clock).run(null);
+        int restored = mapper.reads;
+        var report = new WorkbenchApi(store, jdbc, clock).report(null).getBody();
+        assertThat(report.total().tasks).isZero();
+        assertThat(report.isolated()).isZero();
+        assertThat(mapper.reads).isEqualTo(restored);
     }
 
     @Test

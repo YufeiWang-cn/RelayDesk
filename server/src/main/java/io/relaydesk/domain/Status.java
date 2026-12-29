@@ -20,7 +20,7 @@ public enum Status {
         };
     }
 
-    private boolean isTerminal() {
+    public boolean isTerminal() {
         return this == REJECTED || this == COMPLETED || this == CANCELLED || this == EXPIRED;
     }
 

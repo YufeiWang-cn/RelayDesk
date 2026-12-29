@@ -11,10 +11,11 @@ CREATE TABLE IF NOT EXISTS message_task (
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMP(9) WITH TIME ZONE;
 CREATE INDEX IF NOT EXISTS task_due ON message_task(scheduled_at, seq);
 
--- A small projection for paged reads. A null stage denotes an unverified or isolated row.
+-- Null stage with no issue is awaiting backfill. Only confirmed issues suppress timers.
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_title VARCHAR(120);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_channel VARCHAR(16);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_stage VARCHAR(24);
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_issue VARCHAR(48);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_created TIMESTAMP(9) WITH TIME ZONE;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_size INTEGER;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_origin VARCHAR(40);
