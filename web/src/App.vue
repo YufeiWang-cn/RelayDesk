@@ -40,6 +40,17 @@ const tasks = shallowRef<Task[]>([])
 const isolation = ref({ count: 0, read: 0 })
 const actor = ref<Actor>('AUTHOR')
 const { unverified, storageUnavailable, trackWrite, markUnverified, verified } = useUnverified()
+const pendingDeliveries = computed(() => [...unverified.value].flatMap(([id, item]) =>
+  item.reportChannel ? [{ id, channel: item.reportChannel }] : []))
+// A manual check or a background read can resolve the write before the next list refresh.
+watch(unverified, (now, before) => {
+  for (const [id, item] of before) {
+    if (item.reportChannel && !now.has(id)) {
+      localReportRevision.value++
+      break
+    }
+  }
+}, { flush: 'sync' })
 const failedLink = ref<{ id: string, message: string }>()
 const templates = ref<Template[]>([])
 const page = ref<Page>('tasks')
@@ -110,29 +121,46 @@ watch([modal, listRequest, () => detailPanel.value?.hasPendingAction], () => {
   ++opening
   failedLink.value = undefined
 }, { flush: 'sync' })
-const updates = useTaskUpdates(id => {
+function currentVersion(id: string) {
   const task = tasks.value.find(t => t.id === id)
   const row = overview.value?.rows.find(t => t.id === id)
   return task && (!row || task.version >= row.version) ? task : row
-}, checkDueTasks, () => overview.value?.token)
+}
+const updates = useTaskUpdates(currentVersion, checkDueTasks)
 
-// Each check is independent. A failed or slow read must only keep its own row locked.
-async function verifyRow(row: Pick<Task, 'id' | 'version'>, generation: number) {
+// A pending entry is unique to one task and its pre-write version. Page changes
+// can raise the required version, but cannot supersede the pending write itself.
+const verifications = new WeakMap<object, { minimum: number }>()
+async function verifyRow(row: Pick<Task, 'id' | 'version'>) {
   const prior = unverified.value.get(row.id)
   if (!prior || row.version <= prior.version) return
+  const running = verifications.get(prior)
+  if (running) {
+    running.minimum = Math.max(running.minimum, row.version)
+    return
+  }
+  const check = { minimum: row.version }
+  verifications.set(prior, check)
   try {
-    const candidate = await request<Task>('tasks/' + encodeURIComponent(row.id))
-    // Opening an unrelated task changes reloadId but does not replace the displayed list.
-    if (generation !== isolation.value.read || prior !== unverified.value.get(row.id) ||
-        !validSnapshot(candidate) || candidate.id !== row.id ||
-        candidate.version < Math.max(row.version, updates.pending.get(row.id) ?? 0)) return
-    // A cached pending snapshot may have been reopened while this GET was in flight.
-    if (detail.value?.id === row.id) return
-    updates.publish(candidate)
-    verified(row.id)
+    while (true) {
+      const before = check.minimum
+      const candidate = await request<Task>('tasks/' + encodeURIComponent(row.id))
+      if (prior !== unverified.value.get(row.id) || !validSnapshot(candidate) || candidate.id !== row.id) return
+      check.minimum = Math.max(check.minimum, currentVersion(row.id)?.version ?? 0, updates.pending.get(row.id) ?? 0)
+      if (candidate.version < check.minimum) {
+        // Only a genuinely newer version observed during this read warrants another GET.
+        if (check.minimum > before) continue
+        return
+      }
+      // An open pending snapshot has its own explicit reconciliation flow.
+      if (detail.value?.id === row.id) return
+      updates.publish(candidate)
+      verified(row.id)
+      return
+    }
   } catch {
     // The pending badge remains. Opening the task or refreshing the list will recheck it.
-  }
+  } finally { verifications.delete(prior) }
 }
 
 async function load(edit?: Task, background = false) {
@@ -176,7 +204,7 @@ async function load(edit?: Task, background = false) {
       shownPath.value = listPath(next.page, channel.value, stage.value, query.value)
     }
     // Keep manual refresh explicit. Background list changes need not invalidate delivery totals.
-    if (!background || !next?.reportToken || next.reportToken !== overview.value?.reportToken ||
+    if (!background || !next?.reportToken ||
       next.isolated !== overview.value?.isolated || next.pending !== overview.value?.pending) reportRevision.value++
     overview.value = next
     listDirty.value = false
@@ -185,7 +213,7 @@ async function load(edit?: Task, background = false) {
     templates.value = tm
     ready.value = true
     // A summary alone cannot establish that all receipts were durably recorded.
-    for (const row of next?.rows ?? []) void verifyRow(row, id)
+    for (const row of next?.rows ?? []) void verifyRow(row)
     if (modal.value === 'details' && !detail.value) {
       modal.value = null
       error.value = '找不到该任务，列表已更新。'
@@ -444,6 +472,7 @@ onBeforeUnmount(() => {
         <template v-if="page === 'insights'">
           <DeliveryInsights v-if="ready" :tasks="tasks" :remote="!!overview" :revision="reportRevision"
             :local-revision="localReportRevision"
+            :report-token="overview?.reportToken" :pending-deliveries="pendingDeliveries"
             :isolated="isolation.count" :verifying="!!overview?.pending" @open="openTask"/>
           <div v-else-if="loading" class="empty"><RefreshCw class="spin"/><strong>正在加载</strong></div>
           <SchedulerHealth/>

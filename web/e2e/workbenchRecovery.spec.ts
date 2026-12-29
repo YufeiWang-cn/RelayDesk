@@ -18,6 +18,138 @@ async function open(page: Page, task: Task) {
   await expect(page.locator('dialog .task-id')).toHaveText(task.id)
 }
 
+function gate() {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  return { wait, release }
+}
+
+async function pausePolling(page: Page) {
+  await page.clock.install({ time: new Date('2099-01-02T10:00:00Z') })
+  await page.clock.pauseAt(new Date('2099-01-02T10:01:00Z'))
+}
+
+async function holdFirstFamily(page: Page, task: Task) {
+  const fetched = gate(), resume = gate()
+  let reads = 0
+  await page.route('**/api/tasks/' + task.id + '/family', async route => {
+    if (++reads !== 1) return route.continue()
+    const response = await route.fetch()
+    fetched.release()
+    await resume.wait
+    await route.fulfill({ response })
+  })
+  await row(page, task.id).click()
+  await fetched.wait
+  return { release: resume.release, reads: () => reads }
+}
+
+async function unrelatedUpdates(request: APIRequestContext, page: Page) {
+  for (let i = 0; i < 2; i++) {
+    const unrelated = await draft(request)
+    await page.clock.runFor(2501)
+    await expect(row(page, unrelated.id)).toHaveCount(1)
+  }
+}
+
+test('unrelated list changes do not discard a valid slow family response', async ({ request, page }) => {
+  const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM')
+  await pausePolling(page)
+  await page.goto('/')
+  const held = await holdFirstFamily(page, source)
+  await unrelatedUpdates(request, page)
+  held.release()
+  await expect(page.locator('dialog .detail-title')).toContainText('待发送')
+  await expect(button(page, '模拟发送')).toBeEnabled()
+  expect(held.reads()).toBe(1)
+})
+
+test('a new application on the list invalidates its slow parent read without a broadcast', async ({ request, page }) => {
+  const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+  await pausePolling(page)
+  await page.goto('/')
+  const held = await holdFirstFamily(page, source)
+  const result = await request.post('/api/tasks/' + source.id + '/retry-draft', {
+    headers: actorHeaders('AUTHOR'), data: { version: source.version },
+  })
+  expect(result.status()).toBe(201)
+  await page.clock.runFor(2501)
+  await expect(row(page, (await result.json()).id)).toBeVisible()
+  held.release()
+  await expect(button(page, '查看重试任务')).toBeVisible()
+  expect(held.reads()).toBe(2)
+})
+
+test('a broadcast outside the filter still invalidates a slow family read after manual refresh', async ({ request, page, context }) => {
+  const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+  const peer = await context.newPage()
+  await open(peer, source)
+  await page.bringToFront()
+  await page.goto('/')
+  await page.getByRole('searchbox').fill(source.id)
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  const held = await holdFirstFamily(page, source)
+  await peer.bringToFront()
+  await button(peer, '重试失败项').click()
+  await button(peer, '创建重试草稿').click()
+  await expect(peer.locator('.attempt-generation')).toBeVisible()
+  await page.bringToFront()
+  await button(page, '刷新任务列表').click()
+  await expect(button(page, '刷新任务列表')).toHaveCount(0)
+  await expect(row(page, await peer.locator('dialog .task-id').innerText())).toHaveCount(0)
+  held.release()
+  await expect(button(page, '查看重试任务')).toBeVisible()
+  expect(held.reads()).toBe(2)
+})
+
+for (const newer of [false, true]) {
+  test('unrelated list changes share a pending verification · ' + (newer ? 'newer summary' : 'same version'), async ({ request, page }) => {
+    const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM')
+    await pausePolling(page)
+    await open(page, source)
+    const fetched = gate(), resume = gate(), followUp = gate()
+    let reloading = false, checks = 0
+    await page.route('**/api/tasks/' + source.id + '/schedule', async route => {
+      const response = await route.fetch()
+      expect(response.status()).toBe(200)
+      await route.abort('failed')
+    })
+    await page.route('**/api/tasks/' + source.id, async route => {
+      if (!reloading) return route.abort('failed')
+      const index = ++checks
+      const response = await route.fetch()
+      if (index === 1) {
+        fetched.release()
+        await resume.wait
+      } else await followUp.wait
+      await route.fulfill({ response })
+    })
+    await button(page, '定时发送').click()
+    await button(page, '确认定时发送').click()
+    await expect(button(page, '重试刷新')).toBeEnabled()
+    reloading = true
+    await page.reload()
+    await fetched.wait
+    if (newer) {
+      const cancelled = await request.post('/api/tasks/' + source.id + '/actions', {
+        headers: actorHeaders('AUTHOR'), data: { action: 'CANCEL', version: source.version + 1 },
+      })
+      expect(cancelled.status()).toBe(200)
+    }
+    await unrelatedUpdates(request, page)
+    expect(checks).toBe(1)
+    resume.release()
+    if (newer) {
+      await expect.poll(() => checks).toBe(2)
+      await expect(row(page, source.id)).toContainText('待核对')
+    }
+    followUp.release()
+    await expect(row(page, source.id)).toContainText(newer ? '已取消' : '已排期')
+    expect(checks).toBe(newer ? 2 : 1)
+    expect(await page.evaluate(() => sessionStorage.getItem('relaydesk.pending-actions.v1'))).toBeNull()
+  })
+}
+
 test('reloading two uncertain writes shows the list while one read stalls and fails', async ({ request, page }) => {
   const ordinary = await draft(request)
   const second = await draft(request)
@@ -131,19 +263,7 @@ for (const retry of [false, true]) {
     await open(peer, source)
     await page.bringToFront()
     await page.goto('/')
-    let release!: () => void, fetched!: () => void
-    const gate = new Promise<void>(resolve => { release = resolve })
-    const held = new Promise<void>(resolve => { fetched = resolve })
-    let reads = 0
-    await page.route('**/api/tasks/' + source.id + '/family', async route => {
-      if (++reads !== 1) return route.continue()
-      const response = await route.fetch()
-      fetched()
-      await gate
-      await route.fulfill({ response })
-    })
-    await row(page, source.id).click()
-    await held
+    const held = await holdFirstFamily(page, source)
     await peer.bringToFront()
     if (retry) {
       await button(peer, '重试失败项').click()
@@ -157,11 +277,11 @@ for (const retry of [false, true]) {
     const newest = await peer.locator('dialog .task-id').innerText()
     await page.bringToFront()
     await expect(row(page, newest)).toContainText(retry ? '草稿' : '已完成')
-    release()
+    held.release()
     await expect(page.locator('dialog .detail-title')).toContainText('已完成')
     await expect(button(page, retry ? '重试失败项' : '模拟发送')).toHaveCount(0)
     if (retry) await expect(button(page, '查看重试任务')).toBeVisible()
-    expect(reads).toBe(2)
+    expect(held.reads()).toBe(2)
   })
 }
 

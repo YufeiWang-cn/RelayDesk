@@ -2,16 +2,27 @@ import { onBeforeUnmount, onMounted, reactive } from 'vue'
 import type { Task } from './relay'
 import { readFamily } from './workbench'
 
+type Version = Pick<Task, 'id' | 'version' | 'sourceTaskId' | 'revisionOf'>
+type Observation = { version: number, origin?: string }
+
 // A same-origin notification is only a hint. The receiving tab must read the task from the API.
-export function useTaskUpdates(current: (id: string) => Pick<Task, 'id' | 'version'> | undefined, check: () => void,
-                               listToken: () => string | undefined) {
+export function useTaskUpdates(current: (id: string) => Version | undefined, check: () => void) {
   const pending = reactive(new Map<string, number>())
   // Creating another attempt never increments the original's version.
   const origins = reactive(new Map<string, string>())
   // A list refresh can acknowledge a change before a pending detail request returns.
-  // Keep the affected IDs only for the lifetime of those reads.
-  const reads = new Set<Set<string>>()
+  // Keep relevant versions and application origins across both attempts of that read.
+  const reads = new Set<Map<string, Observation>>()
   let channel: BroadcastChannel | undefined
+
+  function observe(id: string, version: number, origin?: string) {
+    for (const seen of reads) {
+      const last = seen.get(id)
+      if (!last || version > last.version || (origin && !last.origin)) {
+        seen.set(id, { version: Math.max(version, last?.version ?? 0), origin: origin ?? last?.origin })
+      }
+    }
+  }
 
   onMounted(() => {
     try {
@@ -21,38 +32,41 @@ export function useTaskUpdates(current: (id: string) => Pick<Task, 'id' | 'versi
     }
     channel.onmessage = ({ data }) => {
       const { id, version, origin } = data ?? {}
-      if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,40}$/.test(id) || !Number.isSafeInteger(version)) return
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,40}$/.test(id) || !Number.isSafeInteger(version) || version < 1) return
+      const parent = typeof origin === 'string' && /^[a-zA-Z0-9-]{1,40}$/.test(origin) ? origin : undefined
+      observe(id, version, parent)
       const task = current(id)
       if (version <= Math.max(task?.version ?? 0, pending.get(id) ?? 0)) return
       pending.set(id, version)
-      if (typeof origin === 'string' && /^[a-zA-Z0-9-]{1,40}$/.test(origin)) origins.set(id, origin)
-      for (const changes of reads) {
-        changes.add(id)
-        const parent = origins.get(id)
-        if (parent) changes.add(parent)
-      }
+      if (parent) origins.set(id, parent)
       if (task || origins.has(id)) check()
     }
   })
   onBeforeUnmount(() => channel?.close())
 
   async function freshFamily(id: string, minimumVersion = 1) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const token = listToken()
-      const changes = new Set<string>()
-      reads.add(changes)
-      try {
+    const seen = new Map<string, Observation>()
+    reads.add(seen)
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
         const family = await readFamily(id, minimumVersion)
-        if (token === listToken() && family.every(t => !changes.has(t.id) &&
-          t.version >= Math.max(current(t.id)?.version ?? 0, pending.get(t.id) ?? 0))) return family
-      } finally {
-        reads.delete(changes)
+        const members = new Map(family.map(t => [t.id, t]))
+        const task = members.get(id)!
+        const parent = task.sourceTaskId ?? task.revisionOf
+        // A new child or sibling does not increment the version of the task we opened.
+        // Unrelated rows on the same page must not invalidate an otherwise fresh read.
+        const missing = [...seen].some(([key, hint]) => hint.origin &&
+          (hint.origin === id || hint.origin === parent) && !members.has(key))
+        if (!missing && family.every(t => t.version >= Math.max(
+          current(t.id)?.version ?? 0, pending.get(t.id) ?? 0, seen.get(t.id)?.version ?? 0,
+        ))) return family
       }
-    }
+    } finally { reads.delete(seen) }
     throw new Error('任务或关联申请已变化，请重新打开详情。')
   }
 
-  function acknowledge(task: Pick<Task, 'id' | 'version'>) {
+  function acknowledge(task: Version) {
+    observe(task.id, task.version, task.sourceTaskId ?? task.revisionOf ?? undefined)
     if ((pending.get(task.id) ?? Infinity) <= task.version) {
       pending.delete(task.id)
       origins.delete(task.id)

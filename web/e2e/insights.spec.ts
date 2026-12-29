@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
 import { actorHeaders, advanceTask, createDraft } from './actors'
@@ -74,6 +75,31 @@ test('only delivered retries recover a failure on the matching original task', a
   await expect(metric(page, 'rate')).toHaveText('50.0%')
   await expect(page.locator('.unresolved-row')).toHaveCount(2)
   await expect(button(page, '筛选富媒体消息')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('mixed retry details and CSV distinguish blocked recipients from failed attempts', async ({ page }) => {
+  const first = await send(page, 'report-mixed', ['demo-010', 'demo-020', 'demo-013'])
+  const response = await page.request.post('/api/tasks/' + first.id + '/retry-draft', {
+    headers: actorHeaders('AUTHOR'), data: { version: first.version },
+  })
+  const retry = await advanceTask(page.request, await response.json(), 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+  // A historical failure became blocked before the retry.
+  first.receipts.find(row => row.recipient === 'demo-013')!.status = 'FAILED'
+  retry.receipts.push({ recipient: 'demo-013', status: 'BLOCKED' })
+  await page.route('**/api/tasks', route => route.fulfill({ json: [retry, first] }))
+  await page.goto('/')
+  await button(page, '投递分析').click()
+  await button(page, '查看未送达名单 ' + first.title).click()
+  const rows = page.locator('.remaining-members p')
+  await expect(rows.filter({ hasText: 'demo-013' })).toContainText(first.id + ' · 重试被拦截，未实际投递')
+  await expect(rows.filter({ hasText: 'demo-020' })).toContainText(retry.id + ' · 已重试，不能再次投递')
+  const saved = page.waitForEvent('download')
+  await button(page, '导出未送达名单').click()
+  const file = await readFile(await (await saved).path(), 'utf8')
+  expect(file.trim().split(/\r?\n/).slice(1).map(row => row.split(',').slice(0, 5))).toEqual([
+    [first.id, retry.id, first.channel, 'demo-020', '已重试，不能再次投递'],
+    [first.id, first.id, first.channel, 'demo-013', '重试被拦截，未实际投递'],
+  ])
 })
 
 test('mobile distinguishes an empty report from a fully delivered one', async ({ page }) => {

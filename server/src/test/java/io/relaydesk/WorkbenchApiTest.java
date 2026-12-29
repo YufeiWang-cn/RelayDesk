@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -137,7 +138,25 @@ class WorkbenchApiTest {
         store.replace(retry.apply(CANCEL, 1, "", NOW, AUTHOR), 1);
         assertThat(store.reportToken()).isNotEqualTo(applied);
         mvc.perform(summary()).andExpect(jsonPath("$.reportToken").value(store.reportToken()));
-        mvc.perform(get("/api/delivery-report")).andExpect(jsonPath("$.unresolved[0].followUp").value("可重新申请"));
+        mvc.perform(get("/api/delivery-report")).andExpect(jsonPath("$.unresolved[0].followUp").value("可重新申请"))
+                .andExpect(header().string("X-Relay-Report-Token", store.reportToken()));
+    }
+
+    @Test
+    void aReportCannotClaimAChangeThatArrivedAfterReadingItsRows() {
+        Task later = deliver(draft("after-scan"));
+        var concurrent = new TaskStore(jdbc, json) {
+            @Override
+            int forReport(Consumer<Task> accept) {
+                int isolated = super.forReport(accept);
+                insert(later.id(), "{}", later);
+                return isolated;
+            }
+        };
+        var response = new WorkbenchApi(concurrent, jdbc, Clock.fixed(NOW, ZoneOffset.UTC)).report(null);
+        assertThat(response.getBody().total().tasks).isZero();
+        assertThat(response.getHeaders().getFirst("X-Relay-Report-Token")).isNull();
+        assertThat(store.checked(later.id())).isEqualTo(later);
     }
 
     @Test

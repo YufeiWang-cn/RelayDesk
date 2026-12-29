@@ -3,9 +3,11 @@ import { expiresAt } from './deliveryPolicy'
 
 type Reference = Pick<Task, 'id' | 'channel' | 'title' | 'sourceTaskId'>
 export type Report = ReturnType<typeof deliveryReport>
+interface RecipientDelivery { lastDeliveryId: string, followUp: string }
 export interface Outstanding {
   task: Reference, failed: number, recovered: number, remaining: number,
   recipients: string[], lastDeliveryId: string, followUp: string
+  recipientOverrides?: Record<string, RecipientDelivery>
 }
 
 function emptyTotals() {
@@ -23,6 +25,8 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
   const entries: { task: Reference, notSent: number, blocked: number }[] = []
   const latest = new Map<string, Task>()
   const lastDelivery = new Map<string, string>()
+  const failedRetries = new Map<string, string>()
+  const blockedRetries = new Set<string>()
   const now = Date.now()
   const expired = { initial: emptyExpired(), retry: emptyExpired(), entries }
   // Index completed retries across all channels so channel comparisons stay independent of the filter.
@@ -52,7 +56,13 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
       if (receipt.status === 'DELIVERED') {
         delivered.add(receipt.recipient)
         if (selected) retry.delivered++
-      } else if (selected && receipt.status === 'FAILED') retry.failed++
+      } else if (selected) {
+        const key = task.channel + '/' + task.sourceTaskId + '/' + receipt.recipient
+        if (receipt.status === 'FAILED') {
+          retry.failed++
+          if (!failedRetries.has(key)) failedRetries.set(key, task.id)
+        } else if (receipt.status === 'BLOCKED') blockedRetries.add(key)
+      }
     }
     bySource.set(task.sourceTaskId, delivered)
   }
@@ -88,7 +98,17 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
         : !validRetryRecipients(task) ? '失败名单异常，请核对' : !status ? '可申请重试'
         : ['REJECTED', 'CANCELLED'].includes(status) ? '可重新申请'
         : status === 'EXPIRED' ? '重试已过期' : '已有重试申请'
-      unresolved.push({ task, failed, recovered, remaining, recipients, lastDeliveryId: lastDelivery.get(key) ?? task.id, followUp })
+      const lastDeliveryId = lastDelivery.get(key) ?? task.id
+      const recipientOverrides: Record<string, RecipientDelivery> = {}
+      if (lastDelivery.has(key)) for (const id of recipients) {
+        const member = key + '/' + id
+        const actual = failedRetries.get(member) ?? task.id
+        if (actual === lastDeliveryId) continue
+        const reason = isolated || failedRetries.has(member) ? followUp
+          : blockedRetries.has(member) ? '重试被拦截，未实际投递' : '未参与重试，请核对'
+        recipientOverrides[id] = { lastDeliveryId: actual, followUp: reason }
+      }
+      unresolved.push({ task, failed, recovered, remaining, recipients, lastDeliveryId, followUp, recipientOverrides })
     }
     const group = channels.find(row => row.channel === task.channel)!
     for (const counts of selected ? [group, total] : [group]) {
@@ -111,12 +131,15 @@ export function outstandingCsv(report: Report) {
   if (report.isolated) throw new Error('存在隔离记录，请先核对数据。')
   const lines = ['首发任务编号,最近实际投递编号,投递通道,虚拟收件人,重试状态,统计时间(UTC)']
   for (const entry of report.unresolved) {
-    const { task, lastDeliveryId, recipients, followUp } = entry
-    if (![task.id, lastDeliveryId].every(id => /^[A-Za-z0-9_-]{1,40}$/.test(id)) ||
-        !channelIds.includes(task.channel) || !/^[\u4e00-\u9fff，]+$/u.test(followUp) ||
+    const { task, recipients } = entry
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(task.id) || !channelIds.includes(task.channel) ||
         !/^\d{4}-[0-9T:.-]+Z$/.test(report.observedAt)) throw new Error('统计字段异常，无法导出。')
     for (const recipient of recipients) {
       if (!/^demo-\d{3}$/.test(recipient)) throw new Error('收件人记录异常，无法导出。')
+      const { lastDeliveryId, followUp } = entry.recipientOverrides?.[recipient] ?? entry
+      if (!/^[A-Za-z0-9_-]{1,40}$/.test(lastDeliveryId) || !/^[\u4e00-\u9fff，]+$/u.test(followUp)) {
+        throw new Error('统计字段异常，无法导出。')
+      }
       lines.push([task.id, lastDeliveryId, task.channel, recipient, followUp, report.observedAt].join(','))
     }
   }

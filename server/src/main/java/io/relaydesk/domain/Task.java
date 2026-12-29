@@ -80,6 +80,61 @@ public record Task(
         }
     }
 
+    /** Check actionable history in append order. Missing actors in old events convey no identity. */
+    public boolean hasValidApprovalHistory() {
+        Event creation = events.get(0);
+        Actor author = creation.actor();
+        if (creation.action() != Action.CREATE || author != Actor.AUTHOR && author != Actor.ADMIN && author != Actor.LEGACY) {
+            return false;
+        }
+        Status stage = Status.DRAFT;
+        Actor first = null;
+        for (int i = 1; i < events.size(); i++) {
+            Event event = events.get(i);
+            Actor actor = event.actor();
+            if (actor != Actor.LEGACY) {
+                boolean validActor = switch (event.action()) {
+                    case APPROVE -> actor != author && (actor == Actor.REVIEWER || actor == Actor.ADMIN);
+                    case CONFIRM -> actor != author && actor != first && (actor == Actor.VERIFIER || actor == Actor.ADMIN);
+                    case HOLD -> actor == Actor.SYSTEM;
+                    default -> (actor == Actor.AUTHOR || actor == Actor.ADMIN) && (actor == author || author == Actor.LEGACY);
+                };
+                if (!validActor) return false;
+            }
+            if (event.action() == Action.APPROVE) first = actor;
+            stage = switch (event.action()) {
+                case EDIT -> stage == Status.DRAFT && sourceTaskId == null ? Status.DRAFT : null;
+                case SUBMIT -> stage == Status.DRAFT ? Status.PENDING : null;
+                case APPROVE -> stage == Status.PENDING ? Status.REVIEW : null;
+                case CONFIRM -> stage == Status.REVIEW ? Status.APPROVED : null;
+                case SCHEDULE -> stage == Status.APPROVED ? Status.SCHEDULED : null;
+                case UNSCHEDULE -> stage == Status.SCHEDULED ? Status.APPROVED : null;
+                case HOLD -> stage == Status.SCHEDULED ? Status.ON_HOLD : null;
+                case RELEASE -> stage == Status.ON_HOLD ? Status.APPROVED : null;
+                default -> null;
+            };
+            if (stage == null) return false;
+        }
+        return stage == status;
+    }
+
+    /** An in-flight retry must still match the completed original, including the order of its failures. */
+    public boolean matchesRetrySource(Task original) {
+        if (sourceTaskId == null || !sourceTaskId.equals(original.id()) || original.sourceTaskId() != null
+                || original.status() != Status.COMPLETED || channel != original.channel()
+                || !templateId.equals(original.templateId()) || templateVersion != original.templateVersion()
+                || !content.equals(original.content()) || !variables.equals(original.variables())
+                || !deliveryPolicy.equals(original.deliveryPolicy())) return false;
+        Actor creator = events.get(0).actor();
+        Actor originalCreator = original.events().get(0).actor();
+        if (creator != Actor.LEGACY && originalCreator != Actor.LEGACY && creator != originalCreator) return false;
+        return receipts.stream().map(Receipt::recipient).toList().equals(original.failedRecipients());
+    }
+
+    private List<String> failedRecipients() {
+        return receipts.stream().filter(r -> r.status() == ReceiptStatus.FAILED).map(Receipt::recipient).toList();
+    }
+
     public static Task create(String id, String title, Template template, List<String> recipients,
                               Instant now, Actor actor) {
         return create(id, title, template, recipients, now, actor, null);
@@ -178,10 +233,7 @@ public record Task(
             throw new IllegalStateException("仅已完成的原任务可以创建重试草稿");
         }
         requireOwner(actor);
-        List<String> failed = receipts.stream()
-                .filter(r -> r.status() == ReceiptStatus.FAILED)
-                .map(Receipt::recipient)
-                .toList();
+        List<String> failed = failedRecipients();
         if (failed.isEmpty()) {
             throw new IllegalStateException("没有需要重试的失败回执");
         }
@@ -262,6 +314,7 @@ public record Task(
         if (expiredAt(due)) {
             throw new IllegalArgumentException("计划时间超出模板日期的 UTC 有效期");
         }
+        if (!hasValidApprovalHistory()) throw new IllegalStateException("审核记录与当前状态不符，请核对后再排期");
         Event event = new Event(Action.SCHEDULE, now, due.toString(), actor,
                 sourceTaskId != null && checkEvent(eventConfirmed));
         return new Task(id, title, templateId, channel, content, Status.SCHEDULED, version + 1,
@@ -363,6 +416,9 @@ public record Task(
     }
 
     private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor, boolean eventConfirmed) {
+        if (action == Action.DISPATCH && !hasValidApprovalHistory()) {
+            throw new IllegalStateException("审核记录与当前状态不符，已停止投递");
+        }
         if ((action == Action.SUBMIT || action == Action.DISPATCH) && !hasDeliverableList()) {
             throw new IllegalStateException("名单重复、超过 100 项或没有可投递的收件人，请核对名单和拦截状态");
         }

@@ -211,6 +211,29 @@ class HistoricalAudienceTest {
         report.add(old);
         var summary = report.finish(0);
         assertThat(summary.retry().attempted).isOne();
+        var remaining = summary.unresolved().get(0);
+        assertThat(remaining.lastDeliveryId()).isEqualTo("retry");
+        assertThat(remaining.recipients()).containsExactly("demo-013");
+        assertThat(remaining.recipientOverrides()).containsEntry("demo-013",
+                new DeliveryReport.RecipientDelivery("first", "重试被拦截，未实际投递"));
+    }
+
+    @Test
+    void onlyUnattemptedRecipientsUseTheOriginalDeliveryInAMixedRetry() throws Exception {
+        Task first = approved("first").apply(DISPATCH, 4, "", START, AUTHOR);
+        Task old = json.treeToValue(withReceipts(first,
+                List.of(new Receipt("demo-013", FAILED), new Receipt("demo-010", FAILED), new Receipt("demo-020", FAILED))), Task.class);
+        var retry = approve(old.retryDraft("retry", 5, START, AUTHOR)).apply(DISPATCH, 4, "", START, AUTHOR);
+        assertThat(retry.receipts()).containsExactly(new Receipt("demo-013", BLOCKED), new Receipt("demo-010", DELIVERED),
+                new Receipt("demo-020", FAILED, "手机号码已停用"));
+        var report = new DeliveryReport(null, CLOCK.instant());
+        report.add(retry);
+        report.add(old);
+        var summary = report.finish(0);
+        assertThat(summary.retry().attempted).isEqualTo(2);
         assertThat(summary.unresolved().get(0).lastDeliveryId()).isEqualTo("retry");
+        assertThat(summary.unresolved().get(0).recipients()).containsExactly("demo-013", "demo-020");
+        assertThat(summary.unresolved().get(0).recipientOverrides()).hasSize(1)
+                .containsEntry("demo-013", new DeliveryReport.RecipientDelivery("first", "重试被拦截，未实际投递"));
     }
 }

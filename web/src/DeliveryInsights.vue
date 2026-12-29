@@ -3,13 +3,16 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ChevronRight, CircleCheck, Download, Inbox, Info, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import { deliveryReport, outstandingCsv, type Report } from './deliveryReport'
-import { channels, localTime, request, type Channel, type Task } from './relay'
+import { channels, localTime, fetchJson, type Channel, type Task } from './relay'
 
 const props = defineProps<{
   tasks: Task[], remote: boolean, revision: number, localRevision: number, isolated: number, verifying: boolean
+  reportToken?: string, pendingDeliveries: { id: string, channel: Channel }[]
 }>()
 const emit = defineEmits<{ open: [id: string] }>()
 const selected = ref<Channel | 'ALL'>('ALL')
+const pendingDelivery = computed(() => props.pendingDeliveries.find(item =>
+  selected.value === 'ALL' || selected.value === item.channel))
 const serverReport = shallowRef<Report>()
 const appliedRevision = ref(props.localRevision)
 const appliedDay = ref(Math.floor(Date.now() / 86_400_000))
@@ -37,6 +40,8 @@ onBeforeUnmount(() => {
 })
 const report = computed(() => props.remote ? serverReport.value ?? deliveryReport([]) :
   deliveryReport(props.tasks, selected.value, props.isolated, utcDay.value))
+const advicePaused = computed(() => !!pendingDelivery.value || stale.value || !!reportError.value)
+const exportPaused = computed(() => advicePaused.value || props.verifying || !!report.value.isolated || !!props.isolated)
 // Only a change of scope supersedes a response. While a report for this scope is
 // running, combine any number of changes into one subsequent read.
 watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous, onCleanup) => {
@@ -50,7 +55,14 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
   let queued = false
   let retryTimer: number | undefined
   let retries = 0
+  let servedToken: string | null = null
+  let servedRevision = -1
+  function covered() {
+    return !reportError.value && !!props.reportToken && servedToken === props.reportToken &&
+      servedRevision === props.revision && appliedRevision.value === props.localRevision
+  }
   async function refresh() {
+    if (covered()) return
     window.clearTimeout(retryTimer)
     if (pending.value) {
       queued = true
@@ -60,8 +72,9 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
     do {
       queued = false
       const local = props.localRevision
+      const revision = props.revision
       try {
-        const result = await request<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
+        const { data: result, headers } = await fetchJson<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
         if (!current) return
         if (!result?.total || !result.retry || !result.expired || !Array.isArray(result.channels) ||
           !Number.isFinite(Date.parse(result.observedAt)) || !Number.isSafeInteger(result.isolated) || result.isolated < 0 ||
@@ -70,6 +83,8 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
           throw new Error('投递统计与明细不一致，请刷新核对。')
         }
         serverReport.value = result
+        servedToken = headers.get('X-Relay-Report-Token')
+        servedRevision = revision
         appliedDay.value = day
         appliedRevision.value = local
         retries = 0
@@ -78,13 +93,13 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
         if (!current) return
         reportError.value = (e as Error).message
       }
-    } while (queued)
+    } while (queued && !covered())
     pending.value = false
     if (reportError.value && retries < retryDelays.length) {
       retryTimer = window.setTimeout(refresh, retryDelays[retries++])
     }
   }
-  const stop = watch([() => props.revision, () => props.localRevision], refresh, { immediate: true })
+  const stop = watch([() => props.revision, () => props.localRevision, () => props.reportToken], refresh, { immediate: true })
   onCleanup(() => {
     current = false
     window.clearTimeout(retryTimer)
@@ -93,6 +108,7 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
 }, { immediate: true })
 
 function downloadRemaining() {
+  if (exportPaused.value) return
   exportError.value = ''
   try {
     const file = new Blob([outstandingCsv(report.value)], { type: 'text/csv;charset=utf-8' })
@@ -136,7 +152,11 @@ const emptyTitle = computed(() => {
 <template>
   <div v-if="reportError" class="notice error" role="alert">未能更新分析。{{ reportError }} 请点击顶栏刷新数据。</div>
   <div v-if="remote && !serverReport && pending" class="empty" role="status">正在核对投递结果…</div>
-  <p v-if="serverReport && (stale || reportError)" class="notice external-update" role="status">
+  <p v-if="pendingDelivery" class="notice external-update" role="status">
+    {{ channels[pendingDelivery.channel].name }}投递结果待核对，已暂停当前范围的名单导出和跟进建议。
+    <button type="button" class="text-btn" @click="emit('open', pendingDelivery.id)">核对投递任务</button>
+  </p>
+  <p v-else-if="serverReport && (stale || reportError)" class="notice external-update" role="status">
     当前仅供查看，统计于 {{ localTime(serverReport.observedAt, true) }}。更新前暂停导出和跟进建议。
   </p>
   <p v-else-if="pending && serverReport" class="notice external-update" role="status">
@@ -223,7 +243,7 @@ const emptyTitle = computed(() => {
       <div class="section-title remaining-title">
         <h2>仍未送达的任务</h2>
         <span>{{ report.unresolved.length }} 个任务 · {{ total.remaining }} 人次</span>
-        <button v-if="total.remaining" type="button" class="btn" :disabled="stale || verifying || !!reportError || !!report.isolated || !!isolated"
+        <button v-if="total.remaining" type="button" class="btn" :disabled="exportPaused"
           @click="downloadRemaining"><Download :size="15"/>导出未送达名单</button>
       </div>
       <p v-if="verifying" class="expiry-method">历史任务核验中，完成后可导出汇总名单。</p>
@@ -254,9 +274,18 @@ const emptyTitle = computed(() => {
               查看原任务 <ChevronRight :size="15"/>
             </button>
             <div v-if="expanded === entry.task.id" class="remaining-members">
-              <strong v-if="!stale && !reportError">{{ entry.followUp }}</strong>
-              <p>最近实际投递编号 {{ entry.lastDeliveryId }} · 统计于 {{ localTime(report.observedAt, true) }}</p>
-              <code v-for="(id, i) of entry.recipients" :key="i">{{ id }}</code>
+              <template v-if="entry.recipientOverrides && Object.keys(entry.recipientOverrides).length">
+                <p>统计于 {{ localTime(report.observedAt, true) }}</p>
+                <p v-for="(id, i) of entry.recipients" :key="i">
+                  <code>{{ id }}</code> 最近实际投递编号 {{ (entry.recipientOverrides[id] ?? entry).lastDeliveryId }}
+                  <span v-if="!advicePaused"> · {{ (entry.recipientOverrides[id] ?? entry).followUp }}</span>
+                </p>
+              </template>
+              <template v-else>
+                <strong v-if="!advicePaused">{{ entry.followUp }}</strong>
+                <p>最近实际投递编号 {{ entry.lastDeliveryId }} · 统计于 {{ localTime(report.observedAt, true) }}</p>
+                <code v-for="(id, i) of entry.recipients" :key="i">{{ id }}</code>
+              </template>
             </div>
           </li>
         </ul>

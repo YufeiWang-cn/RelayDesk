@@ -119,12 +119,12 @@ curl -fsS "$base/delivery-report?channel=SMS"
 ```
 
 - `X-Relay-View: summary` 启用服务端筛选和分页。可传 `q`（名称或编号的子串）、`channel`、`stage`（含合并两级审核的 `AUDIT`）、`page`（从 1 开始）、`size`（默认 8，范围 1–100）。缺少筛选条件表示全部。超出末页自动回到最后一个有效页，无结果时页码为 1。摘要模式的大小由 `size` 决定。
-- `rows` 按创建序号倒序，每行提供 `id`、`version`、`title`、`channel`、`status`、`createdAt`、`scheduledAt` 和 `recipientCount`。正文、名单和事件只在读取完整任务时返回。`page` 和 `total` 对应当前筛选，全局计数 `all`、`audit`、`approved` 和 `completed` 只包含可用摘要。`pending` 为升级时尚未核验的记录数，`isolated` 为已确认异常的记录数。二者均不计入 `all`。快照与摘要在同一条 SQL 中更新。
+- `rows` 按创建序号倒序，每行提供 `id`、`version`、`title`、`channel`、`status`、`createdAt`、`scheduledAt` 和 `recipientCount`，重试和修订另有来源字段 `sourceTaskId`、`revisionOf`。正文、名单和事件只在读取完整任务时返回。`page` 和 `total` 对应当前筛选，全局计数 `all`、`audit`、`approved` 和 `completed` 只包含可用摘要。`pending` 为尚未核验或摘要字段不完整的记录数（包括已排期但缺少时间索引的记录），`isolated` 为已确认异常的记录数。二者均不计入 `all`。快照与摘要在同一条 SQL 中更新。
 - `GET /api/task-changes` 返回当前 `token`。与摘要的标识不同就重新读取当前页。标识仅用于相等比较，进程重启后会变化。写操作仍须使用任务自身的版本号。
-- 摘要中的 `reportToken` 单独表示投递统计、重试跟进或恢复状态有更新。普通草稿创建、编辑、送审不会改变该标识。调用方仍应在 UTC 日期切换或手动刷新时重新查询统计。
+- 摘要中的 `reportToken` 单独表示投递统计、重试跟进或恢复状态有更新。普通草稿创建、编辑、送审不会改变该标识。调用方仍应在 UTC 日期切换或手动刷新时重新查询统计。统计读取前后标识一致时，报表响应会携带 `X-Relay-Report-Token`。同通道、同一 UTC 日期内，若标识与摘要相同且没有新的本地操作，可复用这份统计。响应头缺失时不能据此跳过刷新。
 - `GET /api/tasks/{id}/family` 先返回当前任务，随后是可读取的直接来源、同一来源的申请及直接派生记录。关联关系请按各任务的编号字段判断。不存在返回 404，当前任务被隔离返回 409。
 - `GET /api/delivery-report` 可传 `channel=SMS|EMAIL|RCS`。响应提供 `total`、`retry`、`expired`、`unresolved`、`isolated`、`observedAt`，`channels` 始终提供三种通道对比。只有已完成重试中匹配首发任务、通道和编号的送达回执才计入恢复。
-- `unresolved[].recipients` 是剩余编号，`lastDeliveryId` 指向最近一次实际投递，`followUp` 标明申请状态。工作台从这次查询结果生成 `relaydesk-remaining-{通道或ALL}.csv`，列出首发编号、最近实际投递编号、通道、虚拟收件人、重试状态和统计时间。若还有待核验或隔离记录，汇总导出暂停。原有单轮回执文件格式不变。
+- `unresolved[].recipients` 是剩余编号，`lastDeliveryId` 表示任务级最近一次实际投递，`followUp` 标明申请状态。单个编号与任务级结果不同时，优先使用 `recipientOverrides[编号]` 中的 `lastDeliveryId` 和 `followUp`。例如，重试中被拦截的收件人仍指向首发。工作台从这次查询结果生成 `relaydesk-remaining-{通道或ALL}.csv`，列出首发编号、最近实际投递编号、通道、虚拟收件人、重试状态和统计时间。若还有待核验或隔离记录，汇总导出暂停。当前标签页有投递待核对时，相关通道和全通道导出也会暂停。原有单轮回执文件格式不变。
 
 ### 任务列表分页
 
@@ -355,10 +355,13 @@ curl -sS "$base/tasks/$id"
 | `BODY_DATE_MISMATCH` | 活动或调研的正文日期与保存的模板信息不一致 |
 | `BLOCKED_RECIPIENT_MISMATCH` | 非终态任务的拦截状态与编号规则不一致 |
 | `INVALID_RECIPIENT_LIST` | 非终态名单含重复编号、超过 100 项或没有可投递项 |
+| `INVALID_APPROVAL_HISTORY` | 非终态任务的审核事件缺失、顺序或身份与阶段不一致，兼容未记录身份的旧事件 |
+| `RETRY_SOURCE_UNAVAILABLE` | 待执行重试的原件缺失、已隔离或暂时无法核对 |
+| `RETRY_SOURCE_MISMATCH` | 重试与首发状态、通道、模板内容、投递策略、创建身份或失败名单及顺序不符 |
 | `SUMMARY_WRITE_FAILED` | 摘要待回填，已核实的到期时间仍参与调度，执行前再次核验快照和时间 |
 | `PROJECTION_FAILED` | 摘要或排期索引尚未恢复，后台将重试 |
 
-后台每 5 秒复查一批隔离记录，每批最多 100 条。一条记录回填失败不影响其余记录。恢复快照后，必须等索引回填成功，详情、关联查询、重放、导出和派生操作才会重新开放。隔离期间直接访问该任务返回 `409 TASK_ISOLATED`。恢复的排期继续受原正文日期和最大延迟约束。[恢复步骤](guide.md#任务数据检查)
+后台每 5 秒复查一批隔离记录，每批最多 100 条。复查会从数据库补充内存队列。回填同时核对任务版本、索引版本与原快照，迟到的失败不能覆盖其他线程已修复的索引。每轮调度先分批核对时间索引缺失的排期，再处理到期任务。一条记录回填失败不影响其余记录。恢复快照后，必须等索引回填成功，详情、关联查询、重放、导出和派生操作才会重新开放。隔离期间直接访问该任务返回 `409 TASK_ISOLATED`。恢复的排期继续受原正文日期和最大延迟约束。[恢复步骤](guide.md#任务数据检查)
 
 统计查询同时参考独立的候选标记、摘要阶段和重试来源。启动核验完成后，另一个后台任务每 5 秒按创建序号倒序检查最多 100 条未隔离记录，走完一轮后从最新记录继续。它根据原始快照修复摘要、关联字段、统计候选标记和到期时间。若多个索引同时异常，统计可能在巡检到该条记录前短暂偏差。
 

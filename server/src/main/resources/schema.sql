@@ -16,6 +16,8 @@ ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_title VARCHAR(120);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_channel VARCHAR(16);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_stage VARCHAR(24);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_issue VARCHAR(48);
+-- Projection repairs race with startup and do not advance the task's business revision.
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS index_revision BIGINT DEFAULT 0 NOT NULL;
 -- A null candidate has not yet been classified and must be included in reporting reads.
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS report_candidate BOOLEAN;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_created TIMESTAMP(9) WITH TIME ZONE;
@@ -23,6 +25,8 @@ ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_size INTEGER;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_origin VARCHAR(40);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS revision_origin VARCHAR(40);
 CREATE INDEX IF NOT EXISTS task_stage_seq ON message_task(summary_stage, seq);
+CREATE INDEX IF NOT EXISTS task_stage_due_seq ON message_task(summary_stage, scheduled_at, seq);
+CREATE INDEX IF NOT EXISTS task_issue_seq ON message_task(summary_issue, seq);
 CREATE INDEX IF NOT EXISTS task_retry_origin ON message_task(retry_origin);
 CREATE INDEX IF NOT EXISTS task_revision_origin ON message_task(revision_origin);
 

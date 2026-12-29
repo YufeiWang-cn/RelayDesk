@@ -15,8 +15,9 @@ final class DeliveryReport {
     record Ref(String id, String title, Channel channel, String sourceTaskId) {
         Ref(Task t) { this(t.id(), t.title(), t.channel(), t.sourceTaskId()); }
     }
+    record RecipientDelivery(String lastDeliveryId, String followUp) {}
     record Outstanding(Ref task, int failed, int recovered, int remaining, List<String> recipients,
-                       String lastDeliveryId, String followUp) {}
+                       String lastDeliveryId, String followUp, Map<String, RecipientDelivery> recipientOverrides) {}
     record ExpiredRow(Ref task, int notSent, int blocked) {}
     record Expired(Expiry initial, Expiry retry, List<ExpiredRow> entries) {}
     record Result(Totals total, Collection<Totals> channels, Totals retry, List<Outstanding> unresolved,
@@ -46,6 +47,8 @@ final class DeliveryReport {
     private record Attempt(int generation, Status status) {}
     private final Map<Key, Set<String>> recovered = new HashMap<>();
     private final Map<Key, String> lastDelivery = new HashMap<>();
+    private final Map<Key, Map<String, String>> failedRetries = new HashMap<>();
+    private final Map<Key, Set<String>> blockedRetries = new HashMap<>();
     private final Map<Key, Attempt> latest = new HashMap<>();
     private final List<Original> originals = new ArrayList<>();
     private final Expired expired = new Expired(new Expiry(), new Expiry(), new ArrayList<>());
@@ -80,7 +83,10 @@ final class DeliveryReport {
         var failures = new ArrayList<String>();
         for (Receipt receipt : task.receipts()) {
             switch (receipt.status()) {
-                case BLOCKED -> blocked++;
+                case BLOCKED -> {
+                    blocked++;
+                    if (isRetry && selected) blockedRetries.computeIfAbsent(key, k -> new HashSet<>()).add(receipt.recipient());
+                }
                 case DELIVERED -> {
                     sent++;
                     if (isRetry) recovered.computeIfAbsent(key, k -> new HashSet<>()).add(receipt.recipient());
@@ -91,7 +97,10 @@ final class DeliveryReport {
         }
         if (isRetry) {
             if (sent > 0 || !failures.isEmpty()) lastDelivery.putIfAbsent(key, task.id());
-            if (selected) retry.add(sent, failures.size(), blocked, 0);
+            if (selected) {
+                retry.add(sent, failures.size(), blocked, 0);
+                for (String id : failures) failedRetries.computeIfAbsent(key, k -> new HashMap<>()).putIfAbsent(id, task.id());
+            }
         } else {
             var date = task.variables().getOrDefault("deadline", task.variables().get("eventDate"));
             originals.add(new Original(new Ref(task), sent, blocked, failures, date));
@@ -114,8 +123,22 @@ final class DeliveryReport {
             if (filter != null && filter != ref.channel()) continue;
             total.add(original.delivered(), failed, original.blocked(), restored);
             if (!remaining.isEmpty()) {
-                unresolved.add(new Outstanding(ref, failed, restored, remaining.size(), remaining,
-                        lastDelivery.getOrDefault(key, ref.id()), isolated > 0 ? "请先核对隔离记录" : followUp(key, original)));
+                String last = lastDelivery.getOrDefault(key, ref.id());
+                String advice = isolated > 0 ? "请先核对隔离记录" : followUp(key, original);
+                // A retry can count as a delivery for the task while skipping individual recipients.
+                var overrides = new HashMap<String, RecipientDelivery>();
+                if (lastDelivery.containsKey(key)) {
+                    var attempted = failedRetries.getOrDefault(key, Map.of());
+                    var blocked = blockedRetries.getOrDefault(key, Set.of());
+                    for (String id : remaining) {
+                        String actual = attempted.getOrDefault(id, ref.id());
+                        if (actual.equals(last)) continue;
+                        String reason = isolated > 0 || attempted.containsKey(id) ? advice
+                                : blocked.contains(id) ? "重试被拦截，未实际投递" : "未参与重试，请核对";
+                        overrides.put(id, new RecipientDelivery(actual, reason));
+                    }
+                }
+                unresolved.add(new Outstanding(ref, failed, restored, remaining.size(), remaining, last, advice, overrides));
             }
         }
         unresolved.sort(Comparator.comparingInt(Outstanding::remaining).reversed());

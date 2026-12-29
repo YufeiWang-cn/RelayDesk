@@ -1,6 +1,7 @@
 import { channels, fetchJson, readTasks, request, stages, validSnapshot, type Channel, type Stage, type Task } from './relay'
 
-export type TaskSummary = Pick<Task, 'id' | 'version' | 'title' | 'channel' | 'status' | 'createdAt' | 'scheduledAt'> &
+export type TaskSummary = Pick<Task, 'id' | 'version' | 'title' | 'channel' | 'status' | 'createdAt' | 'scheduledAt' |
+  'sourceTaskId' | 'revisionOf'> &
   { recipientCount: number }
 export interface Overview {
   rows: TaskSummary[], page: number, total: number, all: number, audit: number, approved: number, completed: number,
@@ -19,8 +20,8 @@ export function listPath(page: number, channel: Channel | 'ALL', stage: Filter, 
 }
 
 export function asSummary(task: Task): TaskSummary {
-  const { id, version, title, channel, status, createdAt, scheduledAt } = task
-  return { id, version, title, channel, status, createdAt, scheduledAt, recipientCount: task.receipts.length }
+  const { id, version, title, channel, status, createdAt, scheduledAt, sourceTaskId, revisionOf } = task
+  return { id, version, title, channel, status, createdAt, scheduledAt, sourceTaskId, revisionOf, recipientCount: task.receipts.length }
 }
 
 export async function readWorkbench(path: string, current: () => boolean) {
@@ -36,6 +37,8 @@ export async function readWorkbench(path: string, current: () => boolean) {
     data.page > Math.max(1, Math.ceil(data.total / pageSize)) ||
     data.rows.length !== Math.min(pageSize, data.total - (data.page - 1) * pageSize) ||
     !data.rows.every(row => row && typeof row.id === 'string' && row.id && typeof row.title === 'string' &&
+      [row.sourceTaskId, row.revisionOf].every(id => id == null || (typeof id === 'string' && id && id !== row.id)) &&
+      !(row.sourceTaskId && row.revisionOf) &&
       Number.isSafeInteger(row.version) && row.version > 0 && Object.hasOwn(channels, row.channel) &&
       Object.hasOwn(stages, row.status) && Number.isSafeInteger(row.recipientCount) && row.recipientCount > 0 &&
       Number.isFinite(Date.parse(row.createdAt)) && (row.status !== 'SCHEDULED' || Number.isFinite(Date.parse(row.scheduledAt!)))) ||

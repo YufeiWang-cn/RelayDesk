@@ -63,6 +63,12 @@ class ScheduledDelivery implements ApplicationRunner {
     // Finish each selected batch before yielding to the other scheduled jobs.
     void drain(LongSupplier nanoTime) {
         long start = nanoTime.getAsLong();
+        try {
+            store.repairMissingTimers();
+        } catch (RuntimeException failure) {
+            stats.restoreFailed();
+            log.warn("Cannot scan missing task timers ({})", failure.getClass().getSimpleName());
+        }
         for (int batch = 0; batch < MAX_BATCHES_PER_TICK; batch++) {
             if (!processBatch(batch == 0) || nanoTime.getAsLong() - start >= BUDGET_NANOS) return;
         }

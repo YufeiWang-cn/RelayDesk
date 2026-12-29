@@ -24,7 +24,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   changed: [task: Task], created: [task: Task, family?: Task[]], open: [id: string], uncertain: [task: Task],
-  writing: [task?: Task], retryLink: [], applicationSaved: [task: Task],
+  writing: [task?: Task, dispatch?: boolean], retryLink: [], applicationSaved: [task: Task],
   edit: [], close: [], conflict: [],
 }>()
 type Operation = Action | 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
@@ -302,7 +302,7 @@ async function run(action: Operation) {
   if (action === 'SCHEDULE' && scheduleExpired.value) return
   busy.value = true
   const derived = action === 'RETRY_DRAFT' || action === 'REVISION' || action === 'REAPPLY'
-  if (!derived) emit('writing', props.task)
+  if (!derived) emit('writing', props.task, action === 'DISPATCH')
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
     const version = props.task.version

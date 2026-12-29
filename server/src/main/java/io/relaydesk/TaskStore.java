@@ -31,8 +31,9 @@ class TaskStore {
     private static final Logger log = LoggerFactory.getLogger(TaskStore.class);
     static final int BATCH_SIZE = 100;
     record Saved(Task task, boolean created) {}
-    record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot, Projection projection, String issue) {}
-    record Projection(String title, String channel, String stage, OffsetDateTime created, int size,
+    record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot, Projection projection,
+                       String issue, long indexRevision, SnapshotIsolation.Source source) {}
+    record Projection(String title, String channel, String stage, OffsetDateTime created, Integer size,
                       String retryOrigin, String revisionOrigin, Boolean reportCandidate) {
         static Projection of(Task task) {
             return new Projection(task.title(), task.channel().name(), task.status().name(),
@@ -45,9 +46,19 @@ class TaskStore {
     record Page(List<Task> tasks, int isolatedCount, Long nextBefore) {}
     private record IndexedPage(List<IndexedTask> rows, Long nextBefore) {}
 
+    // Fetch any indexed retry source in the same statement, including when streaming a report.
+    // A source is read as evidence only, never followed recursively.
     private static final String COLUMNS = """
             task_id, revision, scheduled_at, snapshot, summary_title, summary_channel, summary_stage,
-            summary_created, summary_size, retry_origin, revision_origin, report_candidate, summary_issue
+            summary_created, summary_size, retry_origin, revision_origin, report_candidate, summary_issue, index_revision,
+            CASE WHEN retry_origin IS NOT NULL THEN
+                (SELECT original.snapshot FROM message_task original
+                 WHERE original.task_id = message_task.retry_origin AND original.summary_issue IS NULL)
+            END AS source_snapshot,
+            CASE WHEN retry_origin IS NOT NULL THEN
+                (SELECT original.revision FROM message_task original
+                 WHERE original.task_id = message_task.retry_origin AND original.summary_issue IS NULL)
+            END AS source_revision
             """;
     private static final String RUNNABLE = "(summary_issue IS NULL OR summary_issue = 'SUMMARY_WRITE_FAILED')";
     // A restart always invalidates the browser's last view, even with an empty database.
@@ -80,11 +91,13 @@ class TaskStore {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final SnapshotIsolation isolation;
+    private Long isolatedBefore;
+    private Long missingTimerBefore;
 
     TaskStore(JdbcClient jdbc, ObjectMapper json) {
         this.jdbc = jdbc;
         this.json = json;
-        this.isolation = new SnapshotIsolation(json);
+        this.isolation = new SnapshotIsolation(json, jdbc);
     }
 
     List<Task> list() {
@@ -200,7 +213,8 @@ class TaskStore {
                 .params(task.version(), write(task), dueTime(task), view.title(), view.channel(), view.stage(),
                         view.created(), view.size(), view.retryOrigin(), view.revisionOrigin(), view.reportCandidate(),
                         task.id(), expectedVersion).update() == 1;
-        if (saved) changed(affectsReport(task));
+        // Even a scheduler transition to ON_HOLD can clear SUMMARY_WRITE_FAILED and change report isolation.
+        if (saved) changed(scheduler || affectsReport(task));
         return saved;
     }
 
@@ -234,19 +248,19 @@ class TaskStore {
         return new IndexedTask(rs.getString("task_id"), rs.getLong("revision"),
                 rs.getObject("scheduled_at", OffsetDateTime.class), rs.getString("snapshot"),
                 new Projection(rs.getString("summary_title"), rs.getString("summary_channel"), rs.getString("summary_stage"),
-                        rs.getObject("summary_created", OffsetDateTime.class), rs.getInt("summary_size"),
+                        rs.getObject("summary_created", OffsetDateTime.class), rs.getObject("summary_size", Integer.class),
                         rs.getString("retry_origin"), rs.getString("revision_origin"), rs.getObject("report_candidate", Boolean.class)),
-                rs.getString("summary_issue"));
+                rs.getString("summary_issue"), rs.getLong("index_revision"),
+                SnapshotIsolation.Source.from(rs.getString("source_snapshot"), rs.getLong("source_revision")));
     }
 
     private IndexedPage indexedPage(int limit, Long before) {
-        return indexedPage(limit, before, false);
+        return indexedPage(limit, before, "1 = 1");
     }
 
-    private IndexedPage indexedPage(int limit, Long before, boolean audit) {
-        String query = "SELECT seq, " + COLUMNS + " FROM message_task";
-        if (audit) query += " WHERE summary_issue IS NULL";
-        if (before != null) query += audit ? " AND seq < ?" : " WHERE seq < ?";
+    private IndexedPage indexedPage(int limit, Long before, String condition) {
+        String query = "SELECT seq, " + COLUMNS + " FROM message_task WHERE " + condition;
+        if (before != null) query += " AND seq < ?";
         var statement = jdbc.sql(query + " ORDER BY seq DESC LIMIT ?");
         if (before != null) statement.param(before);
         return statement.param(limit + 1).query(rs -> {
@@ -275,9 +289,17 @@ class TaskStore {
     // Visit one bounded slice independent of the report predicate. Newer inserts wait for the next sweep.
     // Already isolated records have their own repair queue and cannot crowd out this scan.
     Long auditProjections(Long before) {
-        var page = indexedPage(BATCH_SIZE, before, true);
+        var page = indexedPage(BATCH_SIZE, before, "summary_issue IS NULL");
         repairBatch(page.rows());
         return page.nextBefore();
+    }
+
+    // Missing timers never appear in the due index. Verify a bounded slice before dispatch, even without UI reads.
+    void repairMissingTimers() {
+        var page = indexedPage(BATCH_SIZE, missingTimerBefore,
+                "summary_stage = 'SCHEDULED' AND scheduled_at IS NULL AND summary_issue IS NULL");
+        repairBatch(page.rows());
+        missingTimerBefore = page.nextBefore();
     }
 
     private List<IndexedTask> indexedTasks(List<String> ids) {
@@ -353,6 +375,21 @@ class TaskStore {
     // Repaired rows may have no due-time index at all, so the normal timer query cannot find them.
     @Scheduled(initialDelay = 5000, fixedDelay = 5000)
     void recheckIsolated() {
+        // Rediscover persisted markers independently of process-local state. Seek past permanent failures.
+        String query = "SELECT seq, task_id FROM message_task WHERE summary_issue IS NOT NULL";
+        if (isolatedBefore != null) query += " AND seq < ?";
+        var statement = jdbc.sql(query + " ORDER BY seq DESC LIMIT ?");
+        if (isolatedBefore != null) statement.param(isolatedBefore);
+        isolatedBefore = statement.param(BATCH_SIZE + 1).query(rs -> {
+            long last = 0;
+            int seen = 0;
+            while (rs.next()) {
+                if (seen++ == BATCH_SIZE) return Optional.of(last);
+                last = rs.getLong(1);
+                isolation.remember(rs.getString(2));
+            }
+            return Optional.<Long>empty();
+        }).orElse(null);
         var ids = isolation.nextBatch(BATCH_SIZE);
         if (!ids.isEmpty()) repairBatch(indexedTasks(ids));
     }
@@ -377,10 +414,19 @@ class TaskStore {
         reconcileDueTime(entry, result.required());
     }
 
+    // Task revisions guard business changes. The index revision also guards overlapping repairs at the
+    // same business revision. Verify the source snapshot in case it was restored independently.
+    private static final String SAME_SOURCE =
+            " WHERE task_id = ? AND revision = ? AND index_revision = ? AND snapshot = ?";
+
     private void hideIsolated(IndexedTask entry, SnapshotIsolation.Code error) {
         if (!error.name().equals(entry.issue()) && jdbc.sql("""
-                UPDATE message_task SET summary_stage = NULL, summary_issue = ? WHERE task_id = ? AND revision = ?
-                """).params(error.name(), entry.id(), entry.revision()).update() == 1) changed(true);
+                UPDATE message_task SET summary_stage = NULL, summary_issue = ?, index_revision = index_revision + 1
+                """ + SAME_SOURCE)
+                .params(error.name(), entry.id(), entry.revision(), entry.indexRevision(), entry.snapshot()).update() == 1) {
+            isolation.remember(entry.id());
+            changed(true);
+        }
     }
 
     private void reconcileDueTime(IndexedTask entry, Task task) {
@@ -391,10 +437,10 @@ class TaskStore {
                 if (jdbc.sql("""
                         UPDATE message_task SET scheduled_at = ?, summary_title = ?, summary_channel = ?, summary_stage = ?,
                             summary_created = ?, summary_size = ?, retry_origin = ?, revision_origin = ?, report_candidate = ?,
-                            summary_issue = NULL
-                        WHERE task_id = ? AND revision = ?
-                        """).params(due, view.title(), view.channel(), view.stage(), view.created(), view.size(),
-                                view.retryOrigin(), view.revisionOrigin(), view.reportCandidate(), entry.id(), entry.revision())
+                            summary_issue = NULL, index_revision = index_revision + 1
+                        """ + SAME_SOURCE).params(due, view.title(), view.channel(), view.stage(), view.created(), view.size(),
+                                view.retryOrigin(), view.revisionOrigin(), view.reportCandidate(), entry.id(), entry.revision(),
+                                entry.indexRevision(), entry.snapshot())
                         .update() != 1) return;
             } catch (RuntimeException failure) {
                 hideIsolated(entry, verifiedTimer(entry, task)
