@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ArrowRight, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Clock, Pencil, RefreshCw, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
 import { applications, canRequestAgain, generation, isSuccessor } from './attempts'
-import { readFamily } from './workbench'
 import { contentDate, delayLimit, expiresAt, policySummary, scheduleWindow } from './deliveryPolicy'
 import { localInput, localScheduleChoices, offsetSuffix, utcOffset } from './localSchedule'
 import Panel from './Panel.vue'
@@ -13,18 +12,19 @@ import ReceiptExport from './ReceiptExport.vue'
 import DeliveryReceipt from './DeliveryReceipt.vue'
 import RevisionComparison from './RevisionComparison.vue'
 import {
-  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleText, localTime, needsDeadline, receiptLabels, rejectionReason, request, stages, validSnapshot,
+  actionLabels, ApiError, canEditDraft, channels, eventLabels, hasVisibleText, localTime, needsDeadline, receiptLabels, rejectionReason, request, stages, validRetryRecipients, validSnapshot,
   type Action, type ReceiptStatus, type Stage, type Task, type Template,
 } from './relay'
 
 const props = defineProps<{
   externalUpdate: boolean, remote: boolean, linkError?: string, storageUnavailable: boolean, pendingSince?: number
+  readFamily: (id: string, version: number) => Promise<Task[]>
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
   previousVersion?: Task, revisionTask?: Task, attempts: Task[], unverified: boolean
 }>()
 const emit = defineEmits<{
   changed: [task: Task], created: [task: Task, family?: Task[]], open: [id: string], uncertain: [task: Task],
-  writing: [task?: Task], retryLink: [],
+  writing: [task?: Task], retryLink: [], applicationSaved: [task: Task],
   edit: [], close: [], conflict: [],
 }>()
 type Operation = Action | 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
@@ -74,7 +74,7 @@ const policyNotice = computed(() => {
 const previousAttempt = computed(() => props.attempts.find(t => isSuccessor(t, props.task)))
 const nextAttempt = computed(() => props.attempts.find(t => isSuccessor(props.task, t)))
 const reapplyCandidate = computed(() => canRequestAgain(props.task, props.attempts.at(-1)))
-const canReapply = computed(() => reapplyCandidate.value && !(props.task.sourceTaskId && pastDate.value))
+const canReapply = computed(() => reapplyCandidate.value && !(props.task.sourceTaskId && (pastDate.value || retryProblem.value)))
 function allowed(action: Operation) {
   if (pastDate.value && ['SUBMIT', 'APPROVE', 'CONFIRM', 'RELEASE', 'DISPATCH', 'SCHEDULE', 'UNSCHEDULE'].includes(action)) return false
   if (tooLate.value && (action === 'UNSCHEDULE' || action === 'CANCEL')) return false
@@ -102,7 +102,16 @@ const blocked = computed(() => props.task.receipts.filter(r => r.status === 'BLO
 const failed = computed(() => props.task.receipts.filter(r => r.status === 'FAILED').length)
 const hasRetryCandidates = computed(() => props.task.status === 'COMPLETED' && !props.task.sourceTaskId &&
   !props.retryTask && failed.value > 0)
-const canRetry = computed(() => hasRetryCandidates.value && !pastDate.value)
+const retryProblem = computed(() => {
+  if (pastDate.value) return ''
+  const source = props.task.sourceTaskId && reapplyCandidate.value ? props.sourceTask : props.task
+  if (!source) return '暂时无法核对原任务，请恢复原任务后再申请重试。'
+  if ((hasRetryCandidates.value || (props.task.sourceTaskId && reapplyCandidate.value)) && !validRetryRecipients(source)) {
+    return '原任务失败名单存在重复、超限或没有可投递的收件人，无法申请重试。请核对历史回执。'
+  }
+  return ''
+})
+const canRetry = computed(() => hasRetryCandidates.value && !pastDate.value && !retryProblem.value)
 const canRevise = computed(() => props.task.status === 'REJECTED' && !props.task.sourceTaskId && !props.revisionTask)
 const events = computed(() => [...props.task.events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)))
 const tab = ref<'events' | 'receipts' | 'comparison'>(props.task.status === 'COMPLETED' ? 'receipts' : 'events')
@@ -111,7 +120,8 @@ const confirm = ref<Operation | null>(null)
 const confirmation = ref<HTMLDivElement>()
 const resultMessage = ref<HTMLDivElement>()
 let opener: HTMLButtonElement | null = null
-defineExpose({ hasPendingAction: computed(() => busy.value || !!confirm.value) })
+const savedApplication = shallowRef<Task>()
+defineExpose({ hasPendingAction: computed(() => busy.value || !!confirm.value || !!savedApplication.value) })
 const scheduleInput = ref('')
 const scheduleChoices = computed(() => localScheduleChoices(scheduleInput.value))
 const scheduleOffset = ref('')
@@ -248,14 +258,34 @@ async function openApplication(saved: Task) {
     emit('created', saved)
     return
   }
+  // The POST is already confirmed. Publish it even if the following read fails.
+  confirm.value = null
+  savedApplication.value = saved
+  emit('applicationSaved', saved)
+  await loadApplication()
+}
+async function loadApplication() {
+  const saved = savedApplication.value
+  if (!saved) return
+  busy.value = true
   // An idempotent POST may return a cancelled early generation, even after later applications.
-  // Read the latest generation and its own children before displaying the next actions.
-  let family = await readFamily(saved.id, saved.version)
-  const field = saved.sourceTaskId ? 'sourceTaskId' : 'revisionOf'
-  const latest = applications(family, field, saved[field]!).at(-1)
-  if (!latest) throw new Error('关联申请信息不完整。')
-  if (latest.id !== saved.id) family = await readFamily(latest.id, latest.version)
-  emit('created', family.find(t => t.id === latest.id)!, family)
+  // If a later generation exists, read its own children before showing any actions.
+  try {
+    const field = saved.sourceTaskId ? 'sourceTaskId' : 'revisionOf'
+    let target = saved
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const family = await props.readFamily(target.id, target.version)
+      const latest = applications(family, field, saved[field]!).at(-1)
+      if (!latest || generation(latest) < generation(target)) break
+      if (latest.id === target.id) {
+        emit('created', latest, family)
+        return
+      }
+      target = latest
+    }
+  } catch {
+    // Keep the saved ID and offer a read-only retry. Never resend the POST here.
+  } finally { busy.value = false }
 }
 async function run(action: Operation) {
   syncClock()
@@ -422,6 +452,7 @@ async function run(action: Operation) {
       </p>
       <p v-else-if="pastDate && hasRetryCandidates" class="actor-hint">模板日期已过，无法按原文重试失败项。</p>
       <p v-else-if="reapplyCandidate && task.sourceTaskId && pastDate" class="actor-hint">模板日期已过，无法重新申请重试。</p>
+      <p v-else-if="retryProblem" class="actor-hint">{{ retryProblem }}</p>
       <div class="tabs">
         <button :class="{ selected: tab === 'events' }" @click="tab = 'events'">操作记录</button>
         <button :class="{ selected: tab === 'receipts' }" @click="tab = 'receipts'">收件人与回执（{{ task.receipts.length }}）</button>
@@ -461,6 +492,10 @@ async function run(action: Operation) {
       </section>
     </div>
     <template #footer>
+      <div v-if="savedApplication" class="notice external-update" role="status">
+        <CircleCheck/>申请 {{ savedApplication.id }} 已保存，{{ busy ? '正在核对最新申请。' : '暂时无法打开最新申请。' }}
+        <button v-if="!busy" class="text-btn" :disabled="loading" @click="loadApplication">重新查询最新申请</button>
+      </div>
       <div v-if="linkError" class="notice error" role="alert">
         <CircleAlert/>无法打开关联任务。{{ linkError }}
         <button class="text-btn" :disabled="busy || loading || !!confirm" @click="emit('retryLink')">重试打开关联任务</button>
@@ -561,7 +596,7 @@ async function run(action: Operation) {
         </button>
       </div>
       <!-- Reserve the original hit area while the decision is pending, including on touch screens. -->
-      <fieldset class="task-actions" :disabled="!!confirm || unverified" @keydown="preventHeldKey">
+      <fieldset v-if="!savedApplication" class="task-actions" :disabled="!!confirm || unverified" @keydown="preventHeldKey">
         <template v-if="primary && !stale">
           <button v-if="allowed('CANCEL')" class="text-btn cancel-task" :disabled="busy || loading" @click="promptFor('CANCEL')">取消任务</button>
           <button v-if="canEditDraft(task, actor)" class="btn edit-task" :disabled="busy || loading" @click="emit('edit')">

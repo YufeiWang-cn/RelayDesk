@@ -63,7 +63,7 @@ class WorkbenchApi {
         String stage = params.getFirst("stage");
         String channel = params.getFirst("channel");
         String keyword = params.getFirst("q");
-        String where = " WHERE summary_stage IS NOT NULL";
+        String where = " WHERE summary_stage IS NOT NULL AND summary_issue IS NULL";
         var args = new ArrayList<Object>();
         if ("AUDIT".equals(stage)) where += " AND summary_stage IN ('PENDING','REVIEW')";
         else if (stage != null) {
@@ -82,10 +82,10 @@ class WorkbenchApi {
         String token = store.changeToken();
         String reportToken = store.reportToken();
         int[] counts = jdbc.sql("""
-                SELECT COUNT(summary_stage), COUNT(summary_issue),
-                    COUNT(CASE WHEN summary_stage IN ('PENDING','REVIEW') THEN 1 END),
-                    COUNT(CASE WHEN summary_stage = 'APPROVED' THEN 1 END),
-                    COUNT(CASE WHEN summary_stage = 'COMPLETED' THEN 1 END),
+                SELECT COUNT(CASE WHEN summary_stage IS NOT NULL AND summary_issue IS NULL THEN 1 END), COUNT(summary_issue),
+                    COUNT(CASE WHEN summary_issue IS NULL AND summary_stage IN ('PENDING','REVIEW') THEN 1 END),
+                    COUNT(CASE WHEN summary_issue IS NULL AND summary_stage = 'APPROVED' THEN 1 END),
+                    COUNT(CASE WHEN summary_issue IS NULL AND summary_stage = 'COMPLETED' THEN 1 END),
                     COUNT(CASE WHEN summary_stage IS NULL AND summary_issue IS NULL THEN 1 END) FROM message_task
                 """).query((rs, i) -> new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4),
                         rs.getInt(5), rs.getInt(6)}).single();

@@ -1,0 +1,12 @@
+build-inputs.txt
+index.html
+src
+public
+package.json
+package-lock.json
+tsconfig.json
+vite.config.ts
+.env
+.env.local
+.env.production
+.env.production.local

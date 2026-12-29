@@ -90,6 +90,7 @@
                     <resource>
                         <directory>../web/dist</directory>
                         <targetPath>static</targetPath>
+                        <excludes><exclude>.relaydesk.sha256</exclude></excludes>
                     </resource>
                 </resources>
             </build>

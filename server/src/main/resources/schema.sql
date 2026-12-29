@@ -11,11 +11,13 @@ CREATE TABLE IF NOT EXISTS message_task (
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMP(9) WITH TIME ZONE;
 CREATE INDEX IF NOT EXISTS task_due ON message_task(scheduled_at, seq);
 
--- Null stage with no issue is awaiting backfill. Only confirmed issues suppress timers.
+-- Null stage with no issue is awaiting backfill. A validated timer can outlive a summary write failure.
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_title VARCHAR(120);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_channel VARCHAR(16);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_stage VARCHAR(24);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_issue VARCHAR(48);
+-- A null candidate has not yet been classified and must be included in reporting reads.
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS report_candidate BOOLEAN;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_created TIMESTAMP(9) WITH TIME ZONE;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_size INTEGER;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_origin VARCHAR(40);

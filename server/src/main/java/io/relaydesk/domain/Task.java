@@ -178,12 +178,15 @@ public record Task(
             throw new IllegalStateException("仅已完成的原任务可以创建重试草稿");
         }
         requireOwner(actor);
-        List<Receipt> failed = receipts.stream()
+        List<String> failed = receipts.stream()
                 .filter(r -> r.status() == ReceiptStatus.FAILED)
-                .map(r -> Receipt.prepare(r.recipient()))
+                .map(Receipt::recipient)
                 .toList();
         if (failed.isEmpty()) {
             throw new IllegalStateException("没有需要重试的失败回执");
+        }
+        if (!Receipt.validTargets(failed)) {
+            throw new IllegalStateException("原任务的失败名单重复、超过 100 项或全部被拦截，请核对后再申请重试");
         }
         requireCurrentDate(now, "模板日期已过，不能按原文重试");
         String prefix = "重试 · ";
@@ -192,8 +195,8 @@ public record Task(
         String retryTitle = prefix + title.substring(0, title.offsetByCodePoints(0, length));
         String note = attempt == 1 ? "仅重试原任务的失败项" : "第 " + attempt + " 次申请重试，仅包含原任务的失败项";
         return new Task(newId, retryTitle, templateId, channel, content, Status.DRAFT, 1,
-                now, now, failed, List.of(new Event(Action.CREATE, now, note, actor, checkEvent(eventConfirmed))), id, null, null,
-                templateVersion, variables, attempt, previousId, deliveryPolicy);
+                now, now, Receipt.prepareAll(failed), List.of(new Event(Action.CREATE, now, note, actor, checkEvent(eventConfirmed))),
+                id, null, null, templateVersion, variables, attempt, previousId, deliveryPolicy);
     }
 
     /** A later attempt never reopens a terminal row or inherits its approvals or schedule. */
@@ -350,11 +353,19 @@ public record Task(
         if (expiredAt(now)) throw new IllegalStateException(message);
     }
 
+    public boolean hasDeliverableList() {
+        return receipts.stream().anyMatch(receipt -> receipt.status() == ReceiptStatus.WAITING)
+                && Receipt.validTargets(receipts.stream().map(Receipt::recipient).toList());
+    }
+
     private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor) {
         return transition(action, nextStatus, note, now, actor, false);
     }
 
     private Task transition(Action action, Status nextStatus, String note, Instant now, Actor actor, boolean eventConfirmed) {
+        if ((action == Action.SUBMIT || action == Action.DISPATCH) && !hasDeliverableList()) {
+            throw new IllegalStateException("名单重复、超过 100 项或没有可投递的收件人，请核对名单和拦截状态");
+        }
         Event event = Event.forAction(action, now, note, actor, eventConfirmed);
         List<Receipt> nextReceipts = action == Action.DISPATCH
                 ? receipts.stream().map(r -> r.dispatch(channel, sourceTaskId != null)).toList()

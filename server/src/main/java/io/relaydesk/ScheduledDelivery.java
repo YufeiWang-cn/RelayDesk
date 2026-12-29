@@ -23,6 +23,8 @@ class ScheduledDelivery implements ApplicationRunner {
     private final SchedulerStats stats = new SchedulerStats();
     private record Scan(Instant through, TaskStore.DueTask after) {}
     private Scan scan;
+    private volatile boolean startupComplete;
+    private Long auditBefore;
 
     ScheduledDelivery(TaskStore store, Clock clock) {
         this.store = store;
@@ -43,6 +45,13 @@ class ScheduledDelivery implements ApplicationRunner {
                 log.warn("Cannot restore task indexes for {} ({})", entry.id(), failure.getClass().getSimpleName());
             }
         });
+        startupComplete = true;
+    }
+
+    // Keep integrity checks separate from the dispatch budget and the isolated-row queue.
+    @Scheduled(initialDelay = 5000, fixedDelay = 5000)
+    void auditProjections() {
+        if (startupComplete) auditBefore = store.auditProjections(auditBefore);
     }
 
     @Scheduled(fixedDelay = 2000)

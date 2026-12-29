@@ -17,10 +17,11 @@ import java.util.regex.Pattern;
 final class SnapshotIsolation {
     enum Code {
         UNREADABLE_SNAPSHOT, ID_MISMATCH, VERSION_MISMATCH, INVALID_ORIGIN, PROJECTION_FAILED,
-        BODY_DATE_MISMATCH, BLOCKED_RECIPIENT_MISMATCH
+        BODY_DATE_MISMATCH, BLOCKED_RECIPIENT_MISMATCH, INVALID_RECIPIENT_LIST, SUMMARY_WRITE_FAILED
     }
     // These are the saved V2 suffixes. The rest of the historical prose can differ from today's catalog.
-    private static final Pattern DATED_END = Pattern.compile("(活动日期|调研截止日期)：([0-9]{4}-[0-9]{2}-[0-9]{2})。\\z");
+    private static final Pattern DATED_END = Pattern.compile(
+            "(活动日期|调研截止日期)：([0-9]{4}-[0-9]{2}-[0-9]{2})。\\s*\\z", Pattern.UNICODE_CHARACTER_CLASS);
     record Item(String id, Code code) {}
     record Report(int isolatedCount, List<Item> items) {}
 
@@ -45,6 +46,15 @@ final class SnapshotIsolation {
     }
 
     Check read(TaskStore.IndexedTask row) {
+        // A readable snapshot alone cannot release a row hidden from the workbench and its report.
+        if (row.issue() != null) {
+            remember(row.id());
+            return new Check(null, Code.PROJECTION_FAILED);
+        }
+        return forRepair(row);
+    }
+
+    Check forRepair(TaskStore.IndexedTask row) {
         Check result = inspect(row);
         // Keep both timer and summary repairs queued until the conditional write succeeds.
         if (result.error() != null || row.issue() != null ||
@@ -60,7 +70,7 @@ final class SnapshotIsolation {
         try {
             task = json.readValue(row.snapshot(), Task.class);
             if (task == null) return new Check(null, Code.UNREADABLE_SNAPSHOT);
-            Code error = dateError(task);
+            Code error = dateError(task, row.snapshot());
             if (error == null) error = receiptError(task);
             if (error != null) return new Check(null, error);
             // Some invalid calendar values only surface when deriving the next check.
@@ -78,7 +88,7 @@ final class SnapshotIsolation {
         return id != null && (id.isBlank() || id.length() > 40);
     }
 
-    private static Code dateError(Task task) {
+    private Code dateError(Task task, String snapshot) throws JsonProcessingException {
         Template.DateVariable field = switch (task.templateId()) {
             case "event" -> Template.EVENT_DATE;
             case "survey" -> Template.DEADLINE;
@@ -88,8 +98,10 @@ final class SnapshotIsolation {
         var ending = DATED_END.matcher(task.content());
         if (task.templateVersion() == 1) {
             if (!task.variables().isEmpty()) return Code.UNREADABLE_SNAPSHOT;
-            // A missing version and missing variables are normalized to V1 on legacy reads.
-            return ending.find() ? Code.BODY_DATE_MISMATCH : null;
+            if (!ending.find() || !ending.group(1).equals(field.label())) return null;
+            // Task normalizes a missing version and variables to V1. Only this ambiguous case
+            // needs the original metadata. Explicit V1 prose can contain its own date.
+            return json.readTree(snapshot).path("templateVersion").asInt() == 1 ? null : Code.BODY_DATE_MISMATCH;
         }
         String date = task.variables().get(field.key());
         if (task.variables().size() != 1 || date == null || !date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
@@ -113,6 +125,7 @@ final class SnapshotIsolation {
             };
             if (!consistent) return Code.UNREADABLE_SNAPSHOT;
         }
+        if (!task.status().isTerminal() && !task.hasDeliverableList()) return Code.INVALID_RECIPIENT_LIST;
         return null;
     }
 

@@ -90,7 +90,7 @@ final class DeliveryReport {
             }
         }
         if (isRetry) {
-            lastDelivery.putIfAbsent(key, task.id());
+            if (sent > 0 || !failures.isEmpty()) lastDelivery.putIfAbsent(key, task.id());
             if (selected) retry.add(sent, failures.size(), blocked, 0);
         } else {
             var date = task.variables().getOrDefault("deadline", task.variables().get("eventDate"));
@@ -115,17 +115,20 @@ final class DeliveryReport {
             total.add(original.delivered(), failed, original.blocked(), restored);
             if (!remaining.isEmpty()) {
                 unresolved.add(new Outstanding(ref, failed, restored, remaining.size(), remaining,
-                        lastDelivery.getOrDefault(key, ref.id()), isolated > 0 ? "请先核对隔离记录" : followUp(key, original.date())));
+                        lastDelivery.getOrDefault(key, ref.id()), isolated > 0 ? "请先核对隔离记录" : followUp(key, original)));
             }
         }
         unresolved.sort(Comparator.comparingInt(Outstanding::remaining).reversed());
         return new Result(total, channels.values(), retry, unresolved, expired, isolated, now);
     }
 
-    private String followUp(Key key, String date) {
+    private String followUp(Key key, Original original) {
         if (lastDelivery.containsKey(key)) return "已重试，不能再次投递";
-        if (date != null && LocalDate.parse(date).isBefore(LocalDate.ofInstant(now, ZoneOffset.UTC))) return "正文已过期";
         Attempt attempt = latest.get(key);
+        if (attempt != null && attempt.status() == Status.COMPLETED) return "重试未实际投递，请核对";
+        String date = original.date();
+        if (date != null && LocalDate.parse(date).isBefore(LocalDate.ofInstant(now, ZoneOffset.UTC))) return "正文已过期";
+        if (!Receipt.validTargets(original.failures())) return "失败名单异常，请核对";
         if (attempt == null) return "可申请重试";
         return switch (attempt.status()) {
             case REJECTED, CANCELLED -> "可重新申请";

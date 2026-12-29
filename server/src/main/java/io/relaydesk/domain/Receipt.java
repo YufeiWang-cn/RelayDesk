@@ -1,6 +1,7 @@
 package io.relaydesk.domain;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -44,6 +45,14 @@ public record Receipt(String recipient, ReceiptStatus status,
         String recipient = input == null ? "" : input.strip();
         ReceiptStatus status = BLOCKED_IDS.contains(recipient) ? ReceiptStatus.BLOCKED : ReceiptStatus.WAITING;
         return new Receipt(recipient, status);
+    }
+
+    // A saved or derived audience is already normalized. Silently deduplicating it would
+    // change a previously reviewed list. The individual IDs have been validated by Receipt.
+    public static boolean validTargets(List<String> recipients) {
+        return recipients.size() <= MAX_RECIPIENTS
+                && recipients.stream().anyMatch(id -> !BLOCKED_IDS.contains(id))
+                && new HashSet<>(recipients).size() == recipients.size();
     }
 
     Receipt markNotSent() {

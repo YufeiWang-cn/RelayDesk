@@ -5,16 +5,23 @@ import ChannelIcon from './ChannelIcon.vue'
 import { deliveryReport, outstandingCsv, type Report } from './deliveryReport'
 import { channels, localTime, request, type Channel, type Task } from './relay'
 
-const props = defineProps<{ tasks: Task[], remote: boolean, revision: number, isolated: number, verifying: boolean }>()
+const props = defineProps<{
+  tasks: Task[], remote: boolean, revision: number, localRevision: number, isolated: number, verifying: boolean
+}>()
 const emit = defineEmits<{ open: [id: string] }>()
 const selected = ref<Channel | 'ALL'>('ALL')
 const serverReport = shallowRef<Report>()
+const appliedRevision = ref(props.localRevision)
+const appliedDay = ref(Math.floor(Date.now() / 86_400_000))
+const retryDelays = [2000, 5000, 15000]
 const pending = ref(false)
 const reportError = ref('')
 const exportError = ref('')
 const expanded = ref('')
 // A completed message can become ineligible for retry at midnight without any task write.
-const utcDay = ref(Math.floor(Date.now() / 86_400_000))
+const utcDay = ref(appliedDay.value)
+// A local write or a date boundary can invalidate both recipients and follow-up advice.
+const stale = computed(() => props.remote && (appliedRevision.value !== props.localRevision || appliedDay.value !== utcDay.value))
 let midnight: number
 function updateDay() {
   window.clearTimeout(midnight)
@@ -32,16 +39,19 @@ const report = computed(() => props.remote ? serverReport.value ?? deliveryRepor
   deliveryReport(props.tasks, selected.value, props.isolated, utcDay.value))
 // Only a change of scope supersedes a response. While a report for this scope is
 // running, combine any number of changes into one subsequent read.
-watch([selected, () => props.remote, utcDay], ([channel, remote], previous, onCleanup) => {
+watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous, onCleanup) => {
   reportError.value = exportError.value = ''
   if (channel !== previous?.[0]) expanded.value = ''
-  serverReport.value = undefined
+  if (!remote || channel !== previous?.[0]) serverReport.value = undefined
   pending.value = false
   if (!remote) return
 
   let current = true
   let queued = false
-  const stop = watch(() => props.revision, async () => {
+  let retryTimer: number | undefined
+  let retries = 0
+  async function refresh() {
+    window.clearTimeout(retryTimer)
     if (pending.value) {
       queued = true
       return
@@ -49,6 +59,7 @@ watch([selected, () => props.remote, utcDay], ([channel, remote], previous, onCl
     pending.value = true
     do {
       queued = false
+      const local = props.localRevision
       try {
         const result = await request<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
         if (!current) return
@@ -59,6 +70,9 @@ watch([selected, () => props.remote, utcDay], ([channel, remote], previous, onCl
           throw new Error('投递统计与明细不一致，请刷新核对。')
         }
         serverReport.value = result
+        appliedDay.value = day
+        appliedRevision.value = local
+        retries = 0
         reportError.value = exportError.value = ''
       } catch (e) {
         if (!current) return
@@ -66,9 +80,14 @@ watch([selected, () => props.remote, utcDay], ([channel, remote], previous, onCl
       }
     } while (queued)
     pending.value = false
-  }, { immediate: true })
+    if (reportError.value && retries < retryDelays.length) {
+      retryTimer = window.setTimeout(refresh, retryDelays[retries++])
+    }
+  }
+  const stop = watch([() => props.revision, () => props.localRevision], refresh, { immediate: true })
   onCleanup(() => {
     current = false
+    window.clearTimeout(retryTimer)
     stop()
   })
 }, { immediate: true })
@@ -117,7 +136,10 @@ const emptyTitle = computed(() => {
 <template>
   <div v-if="reportError" class="notice error" role="alert">未能更新分析。{{ reportError }} 请点击顶栏刷新数据。</div>
   <div v-if="remote && !serverReport && pending" class="empty" role="status">正在核对投递结果…</div>
-  <p v-if="pending && serverReport" class="notice external-update" role="status">
+  <p v-if="serverReport && (stale || reportError)" class="notice external-update" role="status">
+    当前仅供查看，统计于 {{ localTime(serverReport.observedAt, true) }}。更新前暂停导出和跟进建议。
+  </p>
+  <p v-else-if="pending && serverReport" class="notice external-update" role="status">
     正在更新，当前展示和导出的是 {{ localTime(serverReport.observedAt, true) }} 的统计结果。
   </p>
   <div v-if="!remote || serverReport" class="delivery-insights" :aria-busy="pending">
@@ -201,7 +223,7 @@ const emptyTitle = computed(() => {
       <div class="section-title remaining-title">
         <h2>仍未送达的任务</h2>
         <span>{{ report.unresolved.length }} 个任务 · {{ total.remaining }} 人次</span>
-        <button v-if="total.remaining" type="button" class="btn" :disabled="verifying || !!reportError || !!report.isolated || !!isolated"
+        <button v-if="total.remaining" type="button" class="btn" :disabled="stale || verifying || !!reportError || !!report.isolated || !!isolated"
           @click="downloadRemaining"><Download :size="15"/>导出未送达名单</button>
       </div>
       <p v-if="verifying" class="expiry-method">历史任务核验中，完成后可导出汇总名单。</p>
@@ -232,7 +254,7 @@ const emptyTitle = computed(() => {
               查看原任务 <ChevronRight :size="15"/>
             </button>
             <div v-if="expanded === entry.task.id" class="remaining-members">
-              <strong>{{ entry.followUp }}</strong>
+              <strong v-if="!stale && !reportError">{{ entry.followUp }}</strong>
               <p>最近实际投递编号 {{ entry.lastDeliveryId }} · 统计于 {{ localTime(report.observedAt, true) }}</p>
               <code v-for="(id, i) of entry.recipients" :key="i">{{ id }}</code>
             </div>

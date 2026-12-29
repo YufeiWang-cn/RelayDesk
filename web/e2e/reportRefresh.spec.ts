@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { advanceTask, createDraft } from './actors'
 
@@ -84,6 +85,77 @@ test('switching channels discards a late refresh for the previous channel', asyn
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   await expect(tasks(page)).toHaveText(String(count))
   await expect(button(page, '筛选短信')).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('a committed retry invalidates the CSV even if the summary cannot reload', async ({ page, request }) => {
+  const draft = await createDraft(request, randomUUID(), {
+    title: '独立更新名单 ' + randomUUID(), templateId: 'arrival', recipients: ['demo-010', 'demo-020'],
+  })
+  const source = await advanceTask(request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+  const response = await request.post('/api/tasks/' + source.id + '/retry-draft', {
+    headers: { 'X-Relay-Actor': 'AUTHOR' }, data: { version: source.version },
+  })
+  expect(response.status()).toBe(201)
+  const retry = await advanceTask(request, await response.json(), 'SUBMIT', 'APPROVE', 'CONFIRM')
+  await page.goto('/')
+  await button(page, '投递分析').click()
+  await button(page, '查看原任务 ' + draft.title).click()
+  await button(page, '查看重试任务').click()
+  await button(page, '模拟发送').click()
+
+  const report = gate(), summary = gate()
+  await page.route('**/api/tasks', async route => {
+    await summary.wait
+    await route.abort()
+  })
+  await page.route('**/api/delivery-report', async route => {
+    await report.wait
+    await route.continue()
+  })
+  const read = page.waitForRequest('**/api/delivery-report')
+  await button(page, '确认模拟发送').click()
+  await expect(page.locator('dialog .badge.COMPLETED')).toBeVisible()
+  await read
+  await page.keyboard.press('Escape')
+  const download = button(page, '导出未送达名单')
+  await expect(download).toBeDisabled()
+  await expect(page.getByText('当前仅供查看', { exact: false })).toBeVisible()
+  report.release()
+  await expect(download).toBeEnabled()
+  const checkFile = async () => {
+    const saved = page.waitForEvent('download')
+    await download.click()
+    const file = await readFile(await (await saved).path(), 'utf8')
+    const rows = file.split(/\r?\n/).filter(row => row.startsWith(source.id + ','))
+    expect(rows.map(row => row.split(',').slice(0, 4))).toEqual([[source.id, retry.id, source.channel, 'demo-020']])
+  }
+  await checkFile()
+  summary.release()
+  await expect(page.locator('main [role=alert]').first()).toContainText('无法连接')
+  await checkFile()
+})
+
+test('midnight failures keep read-only totals and recover without a task write', async ({ page }) => {
+  await page.clock.install({ time: new Date('2099-12-30T23:58:00Z') })
+  await page.clock.pauseAt(new Date('2099-12-30T23:59:59Z'))
+  await page.goto('/')
+  await button(page, '投递分析').click()
+  await button(page, '查看未送达名单 自提点到站通知').click()
+  const advice = page.locator('.remaining-members strong')
+  const download = button(page, '导出未送达名单')
+  await expect(advice).toBeVisible()
+  const count = await tasks(page).innerText()
+  await page.route('**/api/delivery-report', route => route.abort(), { times: 1 })
+  await page.clock.runFor(1001)
+  await expect(page.getByText('未能更新分析', { exact: false })).toBeVisible()
+  await expect(page.locator('.channel-list button')).toHaveCount(3)
+  await expect(tasks(page)).toHaveText(count)
+  await expect(advice).toBeHidden()
+  await expect(download).toBeDisabled()
+  await page.clock.runFor(2001)
+  await expect(download).toBeEnabled()
+  await expect(advice).toBeVisible()
+  await expect(page.getByText('未能更新分析', { exact: false })).toBeHidden()
 })
 
 test('pending startup verification is separate from diagnosed failures and isolated due checks', async ({ page }) => {

@@ -1,4 +1,4 @@
-import { channelIds, type Channel, type Task } from './relay'
+import { channelIds, validRetryRecipients, type Channel, type Task } from './relay'
 import { expiresAt } from './deliveryPolicy'
 
 type Reference = Pick<Task, 'id' | 'channel' | 'title' | 'sourceTaskId'>
@@ -31,7 +31,8 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
     if (task.sourceTaskId) {
       const key = task.channel + '/' + task.sourceTaskId
       if ((task.generation ?? 1) > (latest.get(key)?.generation ?? 0)) latest.set(key, task)
-      if (task.status === 'COMPLETED' && !lastDelivery.has(key)) lastDelivery.set(key, task.id)
+      if (task.status === 'COMPLETED' && !lastDelivery.has(key) &&
+          task.receipts.some(r => r.status === 'DELIVERED' || r.status === 'FAILED')) lastDelivery.set(key, task.id)
     }
     const selected = channel === 'ALL' || task.channel === channel
     if (task.status === 'EXPIRED' && selected) {
@@ -82,7 +83,9 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
       const key = task.channel + '/' + task.id
       const status = latest.get(key)?.status
       const followUp = isolated ? '请先核对隔离记录' : lastDelivery.has(key) ? '已重试，不能再次投递'
-        : utcDay * 86_400_000 >= expiresAt(task) ? '正文已过期' : !status ? '可申请重试'
+        : status === 'COMPLETED' ? '重试未实际投递，请核对'
+        : utcDay * 86_400_000 >= expiresAt(task) ? '正文已过期'
+        : !validRetryRecipients(task) ? '失败名单异常，请核对' : !status ? '可申请重试'
         : ['REJECTED', 'CANCELLED'].includes(status) ? '可重新申请'
         : status === 'EXPIRED' ? '重试已过期' : '已有重试申请'
       unresolved.push({ task, failed, recovered, remaining, recipients, lastDeliveryId: lastDelivery.get(key) ?? task.id, followUp })

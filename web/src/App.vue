@@ -19,7 +19,7 @@ import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
 import { channelIds, channels, localTime, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
 
-import { asSummary, listPath, pageSize, readFamily, readWorkbench, type Filter, type Overview } from './workbench'
+import { asSummary, listPath, pageSize, readWorkbench, type Filter, type Overview } from './workbench'
 
 const pages = {
   tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
@@ -29,6 +29,11 @@ const pages = {
 type Page = keyof typeof pages
 const overview = shallowRef<Overview>()
 const reportRevision = ref(0)
+const localReportRevision = ref(0)
+function invalidateDelivery(task: Task) {
+  // The write has committed. A slow or unavailable summary must not keep an old CSV current.
+  if (task.sourceTaskId || task.status === 'COMPLETED' || task.status === 'EXPIRED') localReportRevision.value++
+}
 const listDirty = ref(false)
 // Snapshots are replaced as a unit. Avoid deeply observing historical events and receipts.
 const tasks = shallowRef<Task[]>([])
@@ -105,7 +110,30 @@ watch([modal, listRequest, () => detailPanel.value?.hasPendingAction], () => {
   ++opening
   failedLink.value = undefined
 }, { flush: 'sync' })
-const updates = useTaskUpdates(id => tasks.value.find(task => task.id === id) ?? overview.value?.rows.find(row => row.id === id), checkDueTasks)
+const updates = useTaskUpdates(id => {
+  const task = tasks.value.find(t => t.id === id)
+  const row = overview.value?.rows.find(t => t.id === id)
+  return task && (!row || task.version >= row.version) ? task : row
+}, checkDueTasks, () => overview.value?.token)
+
+// Each check is independent. A failed or slow read must only keep its own row locked.
+async function verifyRow(row: Pick<Task, 'id' | 'version'>, generation: number) {
+  const prior = unverified.value.get(row.id)
+  if (!prior || row.version <= prior.version) return
+  try {
+    const candidate = await request<Task>('tasks/' + encodeURIComponent(row.id))
+    // Opening an unrelated task changes reloadId but does not replace the displayed list.
+    if (generation !== isolation.value.read || prior !== unverified.value.get(row.id) ||
+        !validSnapshot(candidate) || candidate.id !== row.id ||
+        candidate.version < Math.max(row.version, updates.pending.get(row.id) ?? 0)) return
+    // A cached pending snapshot may have been reopened while this GET was in flight.
+    if (detail.value?.id === row.id) return
+    updates.publish(candidate)
+    verified(row.id)
+  } catch {
+    // The pending badge remains. Opening the task or refreshing the list will recheck it.
+  }
+}
 
 async function load(edit?: Task, background = false) {
   if (edit) markUnverified(edit)
@@ -127,25 +155,17 @@ async function load(edit?: Task, background = false) {
     }
     // Keep an open editor's original input. Only replace the snapshots behind the panel.
     const active = modal.value === 'details' || modal.value === 'edit' ? detail.value : undefined
-    const ts = next && active ? await readFamily(active.id, active.version) : listing.tasks
+    const ts = next && active ? await updates.freshFamily(active.id, active.version) : listing.tasks
     if (id !== reloadId) return
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
-    const confirmed: Task[] = []
     for (const [key, prior] of unverified.value) {
-      let fresh = ts.find(t => t.id === key)
-      // A summary alone cannot establish that all receipts were durably recorded.
-      if (!fresh && next?.rows.some(row => row.id === key && row.version > prior.version)) {
-        const candidate = await request<Task>('tasks/' + encodeURIComponent(key))
-        if (validSnapshot(candidate) && candidate.id === key) fresh = candidate
+      const fresh = ts.find(t => t.id === key)
+      if (fresh && fresh.version > prior.version) {
+        updates.publish(fresh)
+        verified(key)
       }
-      if (fresh && fresh.version > prior.version) confirmed.push(fresh)
-    }
-    if (id !== reloadId) return
-    for (const fresh of confirmed) {
-      updates.publish(fresh)
-      verified(fresh.id)
     }
     for (const task of ts) updates.acknowledge(task)
     if (next) {
@@ -164,6 +184,8 @@ async function load(edit?: Task, background = false) {
     tasks.value = ts
     templates.value = tm
     ready.value = true
+    // A summary alone cannot establish that all receipts were durably recorded.
+    for (const row of next?.rows ?? []) void verifyRow(row, id)
     if (modal.value === 'details' && !detail.value) {
       modal.value = null
       error.value = '找不到该任务，列表已更新。'
@@ -194,7 +216,7 @@ async function openTask(id: string) {
     } else {
       const known = overview.value.rows.find(row => row.id === id)
       try {
-        const family = await readFamily(id, Math.max(known?.version ?? 1, pending?.version ?? 1))
+        const family = await updates.freshFamily(id, Math.max(known?.version ?? 1, pending?.version ?? 1))
         if (ticket !== opening) return
         ++reloadId
         loading.value = false
@@ -232,17 +254,24 @@ function edited(task: Task) {
   save(task)
   modal.value = 'details'
 }
+function applicationSaved(task: Task) {
+  updates.publish(task)
+  listDirty.value = true
+  invalidateDelivery(task)
+}
 function save(task: Task, created = false, family?: Task[]) {
-  verified(task.id)
+  // An idempotent create can reopen an existing task with a still-unverified action.
+  if (!created || task.version > (unverified.value.get(task.id)?.version ?? 0)) verified(task.id)
   ++reloadId
   loading.value = false
-  const idx = tasks.value.findIndex(t => t.id === task.id)
-  if (idx === -1 || task.version > tasks.value[idx].version) updates.publish(task)
   if (family) {
     tasks.value = family
     family.forEach(updates.acknowledge)
+  } else {
+    const idx = tasks.value.findIndex(t => t.id === task.id)
+    if (idx === -1 || task.version > tasks.value[idx].version) updates.publish(task)
+    replaceSnapshot(idx, task)
   }
-  replaceSnapshot(family ? family.findIndex(t => t.id === task.id) : idx, task)
   if (created) {
     navigate('tasks')
     taskId.value = task.id
@@ -250,6 +279,7 @@ function save(task: Task, created = false, family?: Task[]) {
   }
 }
 function replaceSnapshot(index: number, task: Task) {
+  invalidateDelivery(task)
   const next = tasks.value.slice()
   if (index < 0) next.unshift(task)
   else next[index] = task
@@ -288,7 +318,7 @@ async function checkDueTasks() {
     const generation = reloadId
     polling = true
     try {
-      const family = await readFamily(current.id, current.version)
+      const family = await updates.freshFamily(current.id, current.version)
       if (generation !== reloadId || detail.value !== current || !canCheck(current)) return
       const refreshed = family.find(t => t.id === current.id)!
       tasks.value = family.map(t => t === refreshed && t.version === current.version ? current : t)
@@ -413,6 +443,7 @@ onBeforeUnmount(() => {
 
         <template v-if="page === 'insights'">
           <DeliveryInsights v-if="ready" :tasks="tasks" :remote="!!overview" :revision="reportRevision"
+            :local-revision="localReportRevision"
             :isolated="isolation.count" :verifying="!!overview?.pending" @open="openTask"/>
           <div v-else-if="loading" class="empty"><RefreshCw class="spin"/><strong>正在加载</strong></div>
           <SchedulerHealth/>
@@ -500,7 +531,8 @@ onBeforeUnmount(() => {
     <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" v-model:actor="actor" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
       :external-update="updates.pending.has(detail.id) || updates.affectsFamily(detail)"
-      :remote="!!overview" :link-error="failedLink?.message" @retry-link="failedLink && openTask(failedLink.id)"
+      :remote="!!overview" :read-family="updates.freshFamily" @application-saved="applicationSaved"
+      :link-error="failedLink?.message" @retry-link="failedLink && openTask(failedLink.id)"
       :previous-version="previousVersion" :revision-task="revisionTask" :attempts="attempts"
       :unverified="unverified.has(detail.id)" :pending-since="unverified.get(detail.id)?.since"
       :storage-unavailable="storageUnavailable" @writing="trackWrite" @uncertain="markUnverified"

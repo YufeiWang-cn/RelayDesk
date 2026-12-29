@@ -81,6 +81,11 @@ export function validSnapshot(task: Task, previous?: Task) {
       return r.status === 'WAITING'
     })
 }
+export function validRetryRecipients(task: Task) {
+  const failed = task.receipts.filter(r => r.status === 'FAILED').map(r => r.recipient)
+  const { unique, problem } = recipientStats(failed)
+  return failed.length > 0 && !problem && unique.length === failed.length
+}
 export function needsDeadline(task: Task) {
   return task.status === 'DRAFT' && !!task.revisionOf && task.templateId === 'survey' && !task.variables?.deadline
 }

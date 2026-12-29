@@ -40,7 +40,7 @@ java -jar server/target/relaydesk-0.1.0.jar
 
 打开 **[http://127.0.0.1:8080](http://127.0.0.1:8080)**。首次启动会看到 6 份模板和 8 条示例任务。控制台与后端已打进同一个 JAR，后续可在同一目录直接执行最后一条命令。
 
-`-Pweb` 会在构建前检查 `web/dist` 的入口、引用资源和源码修改时间。若提示资源缺失或过期，先在仓库根目录执行 `npm --prefix web run build`，再运行 Maven 命令。`verify` 还会逐个比对 JAR 内的静态文件和构建产物。单独运行后端测试无需启用 `web` 配置。
+Vite 会记录[前端构建输入](web/build-inputs.txt)和产物的文件路径与内容摘要。`-Pweb` 会在打包前和 `verify` 时核对这两组摘要，保留旧时间戳的源码替换、文件增删和产物变化都会触发检查。若校验失败，请重新执行 `npm --prefix web run build` 和 Maven 命令。`verify` 还会核对 JAR 的静态文件集合及内容。单独运行后端测试无需启用 `web` 配置。
 
 H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环境时，在新目录中用 JAR 的绝对路径启动，并附加 `--relaydesk.seed=false`。这个开关只关闭示例初始化，不会清空已有数据。
 
