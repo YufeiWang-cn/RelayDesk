@@ -11,8 +11,11 @@ async function smsReport(page: Page): Promise<Record<string, string>> {
   const sms = button(page, '筛选短信')
   await sms.click()
   await expect(sms).toHaveAttribute('aria-pressed', 'true')
-  return page.locator('.delivery-insights [data-metric]').evaluateAll(nodes =>
-    Object.fromEntries(nodes.map(node => [node.getAttribute('data-metric')!, node.textContent!.trim()])))
+  // Channel controls stay usable while a report is pending or unavailable.
+  const report = page.locator('.delivery-insights[aria-busy="false"]')
+  await expect(report.getByRole('region', { name: '送达概览' })).toContainText('短信 ·')
+  return report.evaluate(root => Object.fromEntries(Array.from(root.querySelectorAll('[data-metric]'),
+    node => [node.getAttribute('data-metric')!, node.textContent!.trim()])))
 }
 
 // Compare against the live report so this walkthrough also works alongside other completed tasks.
