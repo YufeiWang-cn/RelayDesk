@@ -1,11 +1,28 @@
 import { ref, shallowRef } from 'vue'
 import { channels, type Channel, type Task } from './relay'
+import { generation } from './attempts'
 
 // A reload may cancel the browser request after the server has already received the write.
-// Only writes that can affect delivery carry a fourth field, the affected channel.
+// The optional fourth field marks a delivery channel. Applications also store their origin and generation.
 // Pending snapshots and recipients never leave memory.
 const slot = 'relaydesk.pending-actions.v1'
-interface Pending { version: number, since: number, snapshot?: Task, reportChannel?: Channel }
+export type DerivedWrite = 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
+export interface Application {
+  field: 'sourceTaskId' | 'revisionOf', origin: string, generation: number
+}
+interface Pending { version: number, since: number, snapshot?: Task, reportChannel?: Channel, application?: Application }
+
+export function findApplication(id: string, application: Application, family: Task[]) {
+  return family.find(task => task[application.field] === application.origin &&
+    generation(task) === application.generation &&
+    (application.generation === 1 ? id === application.origin : task.previousAttemptId === id))
+}
+
+function applicationFor(task: Task, action: DerivedWrite): Application {
+  const next = action === 'REAPPLY'
+  const field = action === 'RETRY_DRAFT' || (next && task.sourceTaskId) ? 'sourceTaskId' : 'revisionOf'
+  return { field, origin: next ? task[field]! : task.id, generation: next ? generation(task) + 1 : 1 }
+}
 
 export function useUnverified() {
   const storageUnavailable = ref(false)
@@ -14,11 +31,14 @@ export function useUnverified() {
     const saved: unknown = JSON.parse(sessionStorage.getItem(slot) ?? '[]')
     if (Array.isArray(saved)) for (const row of saved) {
       if (!Array.isArray(row)) continue
-      const [id, version, since, channel] = row
+      const [id, version, since, channel, field, origin, attempt] = row
       if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(id) &&
           Number.isSafeInteger(version) && version > 0 && Number.isSafeInteger(since) && since > 0) {
         const reportChannel = typeof channel === 'string' && Object.hasOwn(channels, channel) ? channel as Channel : undefined
-        restored.set(id, { version, since: Math.min(since, Date.now()), reportChannel })
+        const application: Application | undefined = (field === 'sourceTaskId' || field === 'revisionOf') &&
+          typeof origin === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(origin) && Number.isSafeInteger(attempt) && attempt > 0
+          ? { field, origin, generation: attempt } : undefined
+        restored.set(id, { version, since: Math.min(since, Date.now()), reportChannel, application })
       }
     }
   } catch { storageUnavailable.value = true }
@@ -27,7 +47,8 @@ export function useUnverified() {
   let writing: (Pending & { id: string }) | undefined
   function record(id: string, entry: Pending) {
     const row = [id, entry.version, entry.since]
-    if (entry.reportChannel) row.push(entry.reportChannel)
+    if (entry.reportChannel || entry.application) row.push(entry.reportChannel ?? '')
+    if (entry.application) row.push(entry.application.field, entry.application.origin, entry.application.generation)
     return row
   }
   function persist() {
@@ -39,10 +60,12 @@ export function useUnverified() {
       storageUnavailable.value = false
     } catch { storageUnavailable.value = true }
   }
-  function trackWrite(task?: Task, dispatch = false) {
+  function trackWrite(task?: Task, action: boolean | DerivedWrite = false) {
+    const application = task && typeof action === 'string' ? applicationFor(task, action) : undefined
     writing = task && {
-      id: task.id, version: task.version, since: Date.now(),
-      reportChannel: dispatch || task.sourceTaskId || task.status === 'SCHEDULED' ? task.channel : undefined,
+      id: task.id, version: task.version, since: Date.now(), application,
+      reportChannel: action === true || application?.field === 'sourceTaskId' || task.sourceTaskId ||
+        task.status === 'SCHEDULED' ? task.channel : undefined,
     }
     persist()
   }
@@ -50,6 +73,7 @@ export function useUnverified() {
     unverified.value = new Map(unverified.value).set(snapshot.id, {
       version: snapshot.version, since: Date.now(), snapshot,
       reportChannel: writing?.id === snapshot.id ? writing.reportChannel : undefined,
+      application: writing?.id === snapshot.id ? writing.application : undefined,
     })
     persist()
   }

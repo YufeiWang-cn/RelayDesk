@@ -16,7 +16,9 @@ const selected = computed(() => groups.value.find(g => g.id === selectedId.value
 const name = ref('')
 const error = ref('')
 const message = ref('')
-const confirmation = ref<{ action: 'update' | 'delete', group: Group, recipients: string[] }>()
+type ConfirmedChange = { action: 'update' | 'delete', group: Group, recipients: string[] }
+const confirmation = ref<ConfirmedChange>()
+const uncertain = ref<ConfirmedChange | { action: 'create', name: string, recipients: string[] }>()
 const reviewMembers = ref(false)
 const locked = computed(() => busy.value || !!confirmation.value || reviewMembers.value)
 watch(locked, value => emit('lock', value), { flush: 'sync' })
@@ -24,6 +26,42 @@ watch(locked, value => emit('lock', value), { flush: 'sync' })
 function clearNotice() {
   error.value = ''
   message.value = ''
+}
+
+function validGroup(group: Group) {
+  return !!group && typeof group.id === 'string' && !!group.id && typeof group.name === 'string' && !!group.name &&
+    Number.isSafeInteger(group.version) && group.version > 0 && Array.isArray(group.recipients) &&
+    group.recipients.length > 0 && group.recipients.every(id => typeof id === 'string') && !recipientStats(group.recipients).problem
+}
+
+function matchesMembers(group: Group, proposed: string[], previous?: Group) {
+  if (!validGroup(group) || group.recipients.join(',') !== proposed.join(',')) return false
+  if (!previous) return true
+  // An unchanged membership is saved without incrementing the group version.
+  const expected = previous.version + (previous.recipients.join(',') === proposed.join(',') ? 0 : 1)
+  return group.id === previous.id && group.name === previous.name && group.version >= expected
+}
+
+// A read can confirm the requested state, but it cannot prove which tab wrote it.
+function checkChange() {
+  const pending = uncertain.value
+  if (!pending) return
+  const title = pending.action === 'create' ? pending.name : pending.group.name
+  const latest = groups.value.find(group => pending.action === 'create'
+    ? group.name === title : group.id === pending.group.id)
+  selectedId.value = latest?.id ?? ''
+  if (pending.action === 'delete' && !latest && !isolatedCount.value) {
+    message.value = '已核对，「' + title + '」已删除。当前名单未更改。'
+  } else if (pending.action !== 'delete' && latest &&
+      matchesMembers(latest, pending.recipients, pending.action === 'create' ? undefined : pending.group)) {
+    message.value = '已核对「' + title + '」，当前成员与提交的名单一致。'
+  } else if (latest && pending.action !== 'create' && latest.version > pending.group.version) {
+    error.value = '「' + title + '」已有更新，当前结果与提交的操作不同。请核对最新成员，当前输入已保留。'
+  } else {
+    error.value = '「' + title + '」的操作结果待核对，原请求仍可能生效。请刷新分组或按当前结果继续。'
+    return
+  }
+  uncertain.value = undefined
 }
 
 async function load(preserveError = false) {
@@ -34,15 +72,16 @@ async function load(preserveError = false) {
   try {
     const { data, headers } = await fetchJson<Group[]>('groups')
     const count = headers.get('X-Relay-Isolated-Count') ?? '0'
-    if (!Array.isArray(data) || !/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) {
+    if (!Array.isArray(data) || !data.every(validGroup) || !/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) {
       throw new Error('分组数据不完整，请重新加载。')
     }
     groups.value = data
     isolatedCount.value = Number(count)
     if (!selected.value) selectedId.value = preserveError || selectedId.value ? '' : groups.value[0]?.id ?? ''
+    checkChange()
     ready.value = true
   } catch (e) {
-    error.value += (e as Error).message
+    error.value += (uncertain.value ? '分组操作结果待核对，请重新加载。' : '') + (e as Error).message
   } finally { busy.value = false }
 }
 
@@ -54,7 +93,7 @@ function toggle() {
 
 async function append(reviewed: boolean) {
   const group = selected.value
-  if (!group || busy.value || props.disabled || confirmation.value || !ready.value || reviewed !== reviewMembers.value) return
+  if (!group || busy.value || props.disabled || confirmation.value || uncertain.value || !ready.value || reviewed !== reviewMembers.value) return
   clearNotice()
   const current = recipientStats(props.entries)
   if (current.invalid || props.entries.length > 100) {
@@ -66,9 +105,7 @@ async function append(reviewed: boolean) {
   let latest: Group
   try {
     latest = await request<Group>('groups/' + encodeURIComponent(group.id))
-    if (latest?.id !== group.id || !Number.isSafeInteger(latest.version) || latest.version < 1 ||
-        typeof latest.name !== 'string' || !Array.isArray(latest.recipients) || !latest.recipients.length ||
-        recipientStats(latest.recipients).problem) {
+    if (!validGroup(latest) || latest.id !== group.id) {
       throw new Error('分组数据不完整，请刷新后重试。')
     }
     groups.value = groups.value.map(item => item.id === group.id ? latest : item)
@@ -97,13 +134,14 @@ async function append(reviewed: boolean) {
   if (merged.problem) { error.value = merged.problem; return }
   const added = combined.length - current.unique.length
   const duplicates = props.entries.length + latest.recipients.length - combined.length
-  emit('append', combined)
+  // A no-op must preserve the exact input and any unconfirmed create tied to it.
+  if (added > 0) emit('append', combined)
   message.value = '新增 ' + added + ' 位，重复 ' + duplicates + ' 项。合并后共 ' + combined.length +
     ' 位，其中 ' + merged.blocked + ' 位将被拦截。'
 }
 
 function prepare(action: 'update' | 'delete') {
-  if (locked.value || !selected.value || !ready.value) return
+  if (locked.value || uncertain.value || !selected.value || !ready.value) return
   clearNotice()
   const stats = recipientStats(props.entries)
   if (action === 'update' && (!props.entries.length || stats.problem)) {
@@ -116,7 +154,7 @@ function prepare(action: 'update' | 'delete') {
 
 async function applyChange() {
   const actor = props.actor
-  if (busy.value || props.disabled || !ready.value || !canCreate(actor)) return
+  if (busy.value || uncertain.value || props.disabled || !ready.value || !canCreate(actor)) return
   clearNotice()
   const pending = confirmation.value
   const title = name.value.trim()
@@ -132,6 +170,9 @@ async function applyChange() {
   try {
     if (!pending) {
       const saved = await request<Group>('groups', { actor, body: { name: title, recipients: stats.unique } })
+      if (!matchesMembers(saved, stats.unique) || saved.name !== title) {
+        throw new ApiError('分组保存结果待核对。', 0)
+      }
       groups.value = [saved, ...groups.value.filter(g => g.id !== saved.id)]
       selectedId.value = saved.id
       name.value = ''
@@ -141,10 +182,12 @@ async function applyChange() {
       const path = 'groups/' + encodeURIComponent(group.id)
       if (action === 'update') {
         const updated = await request<Group>(path, { actor, method: 'PUT', body: { version: group.version, recipients } })
+        if (!matchesMembers(updated, recipients, group)) throw new ApiError('分组更新结果待核对。', 0)
         groups.value = groups.value.map(g => g.id === updated.id ? updated : g)
         message.value = '已更新「' + updated.name + '」，共 ' + updated.recipients.length + ' 位。'
       } else {
-        await request<Group>(path + '?version=' + group.version, { actor, method: 'DELETE' })
+        const deleted = await request<Group>(path + '?version=' + group.version, { actor, method: 'DELETE' })
+        if (deleted?.id !== group.id || deleted.version !== group.version) throw new ApiError('分组删除结果待核对。', 0)
         groups.value = groups.value.filter(g => g.id !== group.id)
         selectedId.value = ''
         message.value = '已删除「' + group.name + '」。当前名单未更改。'
@@ -152,11 +195,14 @@ async function applyChange() {
     }
   } catch (e) {
     error.value = (e as Error).message
+    if (e instanceof ApiError && e.uncertainWrite) {
+      uncertain.value = pending ?? { action: 'create', name: title, recipients: stats.unique }
+    }
     conflict = e instanceof ApiError && (e.status === 404 || e.status === 409)
     if (conflict) error.value += ' 请核对最新分组，当前输入已保留。'
   } finally {
     busy.value = false
-    if (conflict) await load(true)
+    if (conflict || uncertain.value) await load(conflict)
   }
 }
 </script>
@@ -172,10 +218,10 @@ async function applyChange() {
         :disabled="disabled || locked" @click="load()"><RefreshCw :class="{ spin: busy }"/></button>
     </div>
     <div v-show="open" id="group-tools">
-      <p v-if="busy && !ready" role="status">正在加载分组…</p>
+      <p v-if="busy && !ready" role="status">{{ uncertain ? '正在核对分组操作结果…' : '正在加载分组…' }}</p>
       <template v-else-if="ready">
         <p v-if="isolatedCount" role="status" class="remove">已隔离 {{ isolatedCount }} 条异常分组。其余分组仍可使用，请核对本地数据，修复后刷新分组。</p>
-        <fieldset :disabled="disabled || locked">
+        <fieldset :disabled="disabled || locked || !!uncertain">
           <div class="group-row" v-if="groups.length">
             <select id="group-select" aria-label="选择分组" v-model="selectedId" @change="clearNotice">
               <option value="" disabled>选择分组</option>
@@ -194,7 +240,11 @@ async function applyChange() {
             </div>
           </template>
         </fieldset>
-        <div v-if="reviewMembers" class="confirm-group">
+        <div v-if="uncertain" class="confirm-group group-actions">
+          <button type="button" class="btn" :disabled="disabled" @click="uncertain = undefined; clearNotice()">按当前结果继续</button>
+          <button type="button" class="btn primary" :disabled="disabled" @click="load()">重试核对</button>
+        </div>
+        <div v-else-if="reviewMembers" class="confirm-group">
           <p role="alert">分组已更新，当前名单未更改。请核对上方最新成员后再加入。</p>
           <div class="group-actions">
             <button type="button" class="btn" @click="reviewMembers = false">返回</button>

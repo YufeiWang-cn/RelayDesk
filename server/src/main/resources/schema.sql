@@ -24,9 +24,25 @@ ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_created TIMESTAMP(9) W
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_size INTEGER;
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_origin VARCHAR(40);
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS revision_origin VARCHAR(40);
+-- Classify structural completeness on write, including legacy imports and timer repairs.
+-- Unknown stage or channel names are still checked against the application's current enums.
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS summary_state VARCHAR(10) GENERATED ALWAYS AS (
+    CASE WHEN summary_issue IS NOT NULL THEN 'ISOLATED'
+         WHEN summary_stage IS NOT NULL AND summary_channel IS NOT NULL AND revision > 0
+              AND TRIM(summary_title) <> '' AND summary_created IS NOT NULL AND summary_size > 0
+              AND (retry_origin IS NULL OR (retry_origin <> task_id AND TRIM(retry_origin) <> '' AND revision_origin IS NULL))
+              AND (revision_origin IS NULL OR (revision_origin <> task_id AND TRIM(revision_origin) <> ''))
+              AND (summary_stage <> 'SCHEDULED' OR scheduled_at IS NOT NULL) THEN 'INDEXED'
+         ELSE 'INCOMPLETE' END
+);
+CREATE INDEX IF NOT EXISTS task_state_seq ON message_task(summary_state, seq);
+CREATE INDEX IF NOT EXISTS task_counts ON message_task(summary_state, summary_stage, summary_channel);
 CREATE INDEX IF NOT EXISTS task_stage_seq ON message_task(summary_stage, seq);
 CREATE INDEX IF NOT EXISTS task_stage_due_seq ON message_task(summary_stage, scheduled_at, seq);
 CREATE INDEX IF NOT EXISTS task_issue_seq ON message_task(summary_issue, seq);
+-- Claim an original at the same time as a completed retry. Pre-upgrade history is checked in place.
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_sent_for VARCHAR(40);
+CREATE UNIQUE INDEX IF NOT EXISTS task_retry_once ON message_task(retry_sent_for);
 CREATE INDEX IF NOT EXISTS task_retry_origin ON message_task(retry_origin);
 CREATE INDEX IF NOT EXISTS task_revision_origin ON message_task(revision_origin);
 

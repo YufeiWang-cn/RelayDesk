@@ -12,7 +12,7 @@ interface DraftBody {
   variables?: Record<string, string>
 }
 
-async function lookup(actor: Actor, body: DraftBody) {
+async function lookupSlot(actor: Actor, body: DraftBody) {
   // Keep the original AUTHOR namespace so pre-upgrade retries can still be reconciled.
   const bytes = new TextEncoder().encode(JSON.stringify(actor === 'AUTHOR' ? body : [actor, body]))
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
@@ -28,12 +28,21 @@ async function lookup(actor: Actor, body: DraftBody) {
   } catch {
     // The tab can still use the in-memory copy.
   }
-  return { slot, key, persisted }
+  return { slot, key, persisted, body }
+}
+
+// TaskForm validates the original entry count first. New requests use the same
+// ordered unique list for both the lookup and POST. Older keys require their exact body.
+async function lookup(actor: Actor, body: DraftBody) {
+  const recipients = [...new Set(body.recipients)]
+  if (recipients.length === body.recipients.length) return lookupSlot(actor, body)
+  const legacy = await lookupSlot(actor, body)
+  return legacy.key ? legacy : lookupSlot(actor, { ...body, recipients })
 }
 
 export async function findDraftRequest(actor: Actor, body: DraftBody) {
-  const { slot, key, persisted } = await lookup(actor, body)
-  return key ? { slot, key, persisted, replay: true } : undefined
+  const found = await lookup(actor, body)
+  return found.key ? { ...found, key: found.key, replay: true } : undefined
 }
 
 export async function beginDraftRequest(actor: Actor, body: DraftBody) {
@@ -49,7 +58,7 @@ export async function beginDraftRequest(actor: Actor, body: DraftBody) {
     // Some browsers disable storage or reject writes when the quota is full.
   }
   memory.set(slot, key)
-  return { slot, key, persisted, replay: !!previous.key }
+  return { slot, key, persisted, body: previous.body, replay: !!previous.key }
 }
 
 // Replaying a create returns the current task. Compare the effective input, ignoring

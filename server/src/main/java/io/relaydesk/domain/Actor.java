@@ -17,7 +17,7 @@ public enum Actor {
     }
 
     static void requireReview(Task task, Actor actor) {
-        if (actor == task.owner()) {
+        if (actor == task.owner() || task.participatedAsOwner(actor)) {
             throw new Forbidden("不能审核自己创建的任务");
         }
         if (task.status() == Status.PENDING) {

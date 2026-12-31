@@ -143,9 +143,9 @@ async function submit(recover = false) {
     } else {
       pending = await beginDraftRequest(actor, body)
     }
-    const task = await request<Task>('tasks', { actor, body, key: pending.key })
+    const task = await request<Task>('tasks', { actor, body: pending.body, key: pending.key })
     if (!validSnapshot(task)) throw new ApiError('未收到完整的任务数据。', 0)
-    const diff = pending.replay && draftChanges(body, template, message.content, task)
+    const diff = pending.replay && draftChanges(pending.body, template, message.content, task)
     if (diff) {
       // Keep the key until acknowledgment, including on Back, Escape and reload.
       review.value = { pending, task, diff }

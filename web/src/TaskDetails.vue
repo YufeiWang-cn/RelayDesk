@@ -5,6 +5,7 @@ import ChannelIcon from './ChannelIcon.vue'
 import ActorPicker from './ActorPicker.vue'
 import { actorNames, taskAccess, type Actor } from './actors'
 import { applications, canRequestAgain, generation, isSuccessor } from './attempts'
+import { findApplication, type Application, type DerivedWrite } from './unverified'
 import { contentDate, delayLimit, expiresAt, policySummary, scheduleWindow } from './deliveryPolicy'
 import { localInput, localScheduleChoices, offsetSuffix, utcOffset } from './localSchedule'
 import Panel from './Panel.vue'
@@ -19,15 +20,17 @@ import {
 const props = defineProps<{
   externalUpdate: boolean, remote: boolean, linkError?: string, storageUnavailable: boolean, pendingSince?: number
   readFamily: (id: string, version: number) => Promise<Task[]>
+  pendingApplication?: Application
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
   previousVersion?: Task, revisionTask?: Task, attempts: Task[], unverified: boolean
 }>()
 const emit = defineEmits<{
   changed: [task: Task], created: [task: Task, family?: Task[]], open: [id: string], uncertain: [task: Task],
-  writing: [task?: Task, dispatch?: boolean], retryLink: [], applicationSaved: [task: Task],
+  writing: [task?: Task, action?: boolean | DerivedWrite], retryLink: [], applicationSaved: [task: Task],
+  checkedApplication: [id: string, family: Task[]],
   edit: [], close: [], conflict: [],
 }>()
-type Operation = Action | 'RETRY_DRAFT' | 'REVISION' | 'REAPPLY'
+type Operation = Action | DerivedWrite
 const actor = defineModel<Actor>('actor', { required: true })
 const access = computed(() => taskAccess(props.task, actor.value))
 const missingDeadline = computed(() => needsDeadline(props.task))
@@ -237,6 +240,20 @@ async function reconcile(acceptCurrent = false) {
   observedSameVersion.value = false
   try {
     // Read the authoritative state, never replay the mutation on an ambiguous response.
+    const pending = props.pendingApplication
+    if (pending) {
+      const { id, version } = props.task
+      const family = await props.readFamily(id, version)
+      const saved = findApplication(id, pending, family)
+      if (!saved && !acceptCurrent) {
+        observedSameVersion.value = true
+        error.value = '暂未查到关联申请，原请求仍可能生效。'
+        return
+      }
+      emit('checkedApplication', id, family)
+      showSuccess(props.task, saved ? '已核对关联申请，可查看申请记录。' : '已按当前记录恢复操作，之前的请求仍可能生效。')
+      return
+    }
     const fresh = await request<Task>('tasks/' + encodeURIComponent(props.task.id))
     if (!validSnapshot(fresh, props.task)) throw new Error('任务数据不完整')
     const unchanged = fresh.version === props.task.version
@@ -254,6 +271,8 @@ async function reconcile(acceptCurrent = false) {
   } finally { busy.value = false }
 }
 async function openApplication(saved: Task) {
+  // The write is confirmed even if the follow-up read navigates away or fails.
+  emit('writing')
   if (!props.remote) {
     emit('created', saved)
     return
@@ -302,7 +321,7 @@ async function run(action: Operation) {
   if (action === 'SCHEDULE' && scheduleExpired.value) return
   busy.value = true
   const derived = action === 'RETRY_DRAFT' || action === 'REVISION' || action === 'REAPPLY'
-  if (!derived) emit('writing', props.task, action === 'DISPATCH')
+  emit('writing', props.task, derived ? action : action === 'DISPATCH')
   try {
     const path = 'tasks/' + encodeURIComponent(props.task.id)
     const version = props.task.version
@@ -343,6 +362,7 @@ async function run(action: Operation) {
     if ((e instanceof ApiError && e.uncertainWrite) || (derived && !(e instanceof ApiError))) {
       confirm.value = null
       if (derived) {
+        emit('uncertain', props.task)
         checkingReapplication = action === 'REAPPLY'
         stale.value = true
         error.value += ' 请核对关联任务。'
@@ -358,7 +378,7 @@ async function run(action: Operation) {
       emit('conflict')
     }
   } finally {
-    if (!derived) emit('writing')
+    emit('writing')
     busy.value = false
   }
 }

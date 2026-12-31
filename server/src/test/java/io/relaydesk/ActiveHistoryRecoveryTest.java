@@ -4,12 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.relaydesk.domain.Task;
+import io.relaydesk.domain.Actor;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +24,7 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
+import org.springframework.util.LinkedMultiValueMap;
 
 import static io.relaydesk.SnapshotIsolation.Code.*;
 import static io.relaydesk.domain.Action.*;
@@ -120,7 +125,8 @@ class ActiveHistoryRecoveryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing-confirm", "swapped", "same-reviewer", "same-admin", "self-review"})
+    @ValueSource(strings = {"missing-confirm", "swapped", "same-reviewer", "same-admin", "self-review",
+            "legacy-author-submitted-and-approved", "legacy-author-submitted-and-confirmed"})
     void conflictingApprovalEvidenceStopsBothManualAndScheduledDelivery(String fault) throws Exception {
         Task approved = save(approve(draft("approved", "arrival")));
         Task planned = save(approve(draft("planned", "arrival")).schedule(4, DUE, START, AUTHOR));
@@ -138,6 +144,11 @@ class ActiveHistoryRecoveryTest {
                 case "self-review" -> {
                     for (int i : List.of(0, 1, 2)) ((ObjectNode) events.get(i)).put("actor", "ADMIN");
                 }
+                case "legacy-author-submitted-and-approved", "legacy-author-submitted-and-confirmed" -> {
+                    ((ObjectNode) events.get(0)).remove("actor");
+                    ((ObjectNode) events.get(1)).put("actor", "ADMIN");
+                    ((ObjectNode) events.get(fault.endsWith("approved") ? 2 : 3)).put("actor", "ADMIN");
+                }
             }
             restore(task, data);
             Task restored = json.treeToValue(data, Task.class);
@@ -150,6 +161,145 @@ class ActiveHistoryRecoveryTest {
         assertThat(store.diagnostics().items()).containsExactlyInAnyOrder(
                 new SnapshotIsolation.Item(approved.id(), INVALID_APPROVAL_HISTORY),
                 new SnapshotIsolation.Item(planned.id(), INVALID_APPROVAL_HISTORY));
+    }
+
+    @Test
+    void aRecordedSubmitterCannotApproveEvenIfTheCreationActorIsMissing() throws Exception {
+        Task pending = draft("pending", "arrival").apply(SUBMIT, 1, "", START, AUTHOR);
+        ObjectNode data = json.valueToTree(pending);
+        ((ObjectNode) data.path("events").get(0)).remove("actor");
+        ((ObjectNode) data.path("events").get(1)).put("actor", "ADMIN");
+        Task restored = json.treeToValue(data, Task.class);
+        assertThatThrownBy(() -> restored.apply(APPROVE, 2, "", START, ADMIN)).isInstanceOf(Actor.Forbidden.class);
+        assertThat(restored.apply(APPROVE, 2, "", START, REVIEWER).hasValidApprovalHistory()).isTrue();
+    }
+
+    @Test
+    void contradictorySelfReferencesAreDiagnosedAndNeverStuckInPendingOrDispatched() {
+        Task plan = save(approve(draft("plan", "arrival")).schedule(4, DUE, START, AUTHOR));
+        Task source = source("source");
+        Task retry = save(approve(source.retryDraft("retry", 5, START, AUTHOR)).apply(DISPATCH, 4, "", START, AUTHOR));
+        restore(plan, json.<ObjectNode>valueToTree(plan).put("revisionOf", plan.id()).put("generation", 1));
+        restore(retry, json.<ObjectNode>valueToTree(retry).put("sourceTaskId", retry.id()));
+        worker.run(null);
+        worker.tick();
+        store.auditProjections(null);
+        store.recheckIsolated();
+        var page = new WorkbenchApi(store, jdbc, CLOCK).page(new LinkedMultiValueMap<>()).getBody();
+        assertThat(page.pending()).isZero();
+        assertThat(page.isolated()).isEqualTo(2);
+        assertThat(worker.snapshot().dispatched()).isZero();
+        assertThat(store.diagnostics().items()).containsExactlyInAnyOrder(
+                new SnapshotIsolation.Item(plan.id(), INVALID_ORIGIN),
+                new SnapshotIsolation.Item(retry.id(), RETRY_SOURCE_MISMATCH));
+        restore(plan, json.valueToTree(plan));
+        restore(retry, json.valueToTree(retry));
+        store.recheckIsolated();
+        assertThat(store.checked(retry.id()).receipts()).isEqualTo(retry.receipts());
+        assertThat(store.checked(plan.id())).isEqualTo(plan);
+    }
+
+    @Test
+    void anEarlierSnapshotTimeCannotOverwriteAnExplicitPlanOrDispatchEarly() throws Exception {
+        Task plan = save(approve(draft("planned", "arrival")).schedule(4, DUE.plusSeconds(3600), START, AUTHOR));
+        ObjectNode data = json.valueToTree(plan);
+        data.put("scheduledAt", DUE.toString());
+        restore(plan, data);
+        Task restored = json.treeToValue(data, Task.class);
+        assertThatIllegalStateException().isThrownBy(() -> restored.processDue(DUE));
+        worker.run(null);
+        worker.tick();
+        assertThat(store.diagnostics().items()).containsExactly(new SnapshotIsolation.Item(plan.id(), SCHEDULE_TIME_MISMATCH));
+        assertThat(worker.snapshot().dispatched()).isZero();
+        assertThat(jdbc.sql("SELECT scheduled_at FROM message_task").query(java.time.OffsetDateTime.class)
+                .single().toInstant()).isEqualTo(plan.scheduledAt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "历史排期说明", "2099-12-31T07:59:00+08:00"})
+    void theLatestPlanCanHaveAnEquivalentOffsetOrAnUndatedLegacyNote(String note) {
+        Task plan = save(approve(draft("planned", "arrival")).schedule(4, DUE.plusSeconds(3600), START, AUTHOR)
+                .apply(UNSCHEDULE, 5, "", START, AUTHOR).schedule(6, DUE, START, AUTHOR));
+        ObjectNode data = json.valueToTree(plan);
+        ((ObjectNode) data.path("events").get(6)).put("note", note);
+        restore(plan, data);
+        worker.run(null);
+        worker.tick();
+        assertThat(store.checked(plan.id()).status()).isEqualTo(COMPLETED);
+    }
+
+    @Test
+    void restoringAnEarlierScheduledAttemptCannotRepeatAnAlreadyDeliveredRetry() {
+        Task source = source("source");
+        Task plan = approve(source.retryDraft("first", 5, START, AUTHOR)).schedule(4, DUE, START, AUTHOR);
+        Task cancelled = save(plan.apply(CANCEL, 5, "", START, AUTHOR));
+        Task latest = save(approve(cancelled.reapply("second", source, 6, 1, START, AUTHOR)));
+        Task completed = store.replace(latest.apply(DISPATCH, 4, "", START, AUTHOR), 4);
+        // Simulate an older database without the new claim, then restore just the first attempt.
+        jdbc.sql("UPDATE message_task SET retry_sent_for = NULL").update();
+        jdbc.sql("UPDATE message_task SET snapshot=?, revision=? WHERE task_id=?")
+                .params(store.write(plan), plan.version(), plan.id()).update();
+        assertThat(store.replaceIfCurrent(plan.dispatchDue(DUE), plan.version())).isFalse();
+        worker.run(null);
+        worker.tick();
+        assertThat(store.diagnostics().items()).containsExactly(new SnapshotIsolation.Item(plan.id(), RETRY_HISTORY_CONFLICT));
+        assertThat(store.checked(completed.id())).isEqualTo(completed);
+        var report = new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody();
+        assertThat(report.retry().tasks).isOne();
+        assertThat(report.retry().attempted).isEqualTo(2);
+        assertThat(worker.snapshot().dispatched()).isZero();
+    }
+
+    @Test
+    void simultaneousRetriesEvenWithMissingOriginHintsCannotBothCommit() throws Exception {
+        Task source = source("source");
+        Task a = save(approve(source.retryDraft("a", 5, START, AUTHOR)));
+        Task b = save(approve(source.retryDraft("b", 5, START, AUTHOR)));
+        jdbc.sql("UPDATE message_task SET retry_origin = NULL").update();
+        // Both readers see an incomplete legacy index. Force both past the last history check.
+        var barrier = new CyclicBarrier(2);
+        var concurrent = new TaskStore(jdbc, json) {
+            @Override
+            String write(Object task) {
+                try {
+                    barrier.await(10, TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                }
+                return super.write(task);
+            }
+        };
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> concurrent.replaceIfCurrent(a.apply(DISPATCH, 4, "", DUE, AUTHOR), 4));
+            var second = pool.submit(() -> concurrent.replaceIfCurrent(b.apply(DISPATCH, 4, "", DUE, AUTHOR), 4));
+            assertThat(List.of(first.get(), second.get())).containsExactlyInAnyOrder(true, false);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(jdbc.sql("SELECT COUNT(*) FROM message_task WHERE retry_sent_for = 'source'")
+                .query(Integer.class).single()).isOne();
+        worker.run(null);
+        assertThat(store.diagnostics().items()).extracting(SnapshotIsolation.Item::code)
+                .containsExactly(RETRY_HISTORY_CONFLICT);
+    }
+
+    @Test
+    void aBrokenPredecessorLinkBlocksAnOtherwiseValidRetry() {
+        Task source = source("source");
+        Task first = save(source.retryDraft("first", 5, START, AUTHOR).apply(CANCEL, 1, "", START, AUTHOR));
+        Task plan = save(approve(first.reapply("plan", source, 2, 1, START, AUTHOR)).schedule(4, DUE, START, AUTHOR));
+        restore(plan, json.<ObjectNode>valueToTree(plan).put("previousAttemptId", "missing"));
+        worker.run(null);
+        worker.tick();
+        assertThat(store.diagnostics().items()).containsExactly(new SnapshotIsolation.Item(plan.id(), RETRY_HISTORY_CONFLICT));
+        assertThat(worker.snapshot().dispatched()).isZero();
+        restore(plan, json.valueToTree(plan));
+        store.recheckIsolated();
+        worker.tick();
+        assertThat(store.checked(plan.id()).status()).isEqualTo(COMPLETED);
+        assertThat(jdbc.sql("SELECT retry_sent_for FROM message_task WHERE task_id='plan'").query(String.class).single())
+                .isEqualTo(source.id());
     }
 
     @Test

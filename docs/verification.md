@@ -34,6 +34,8 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | 修改名单后丢失响应，刷新也失败 | 保留输入，重开详情仍显示「待核对」。核实新名单后才可送审，历史中只增加一次编辑。 | [编辑中断](../web/e2e/draftSafety.spec.ts) |
 | 标题或分组名只有零宽字符或空白占位符 | 表单拦截不可见名称。直接提交不可见名称、数字或布尔值返回 `400`。带有 emoji 的正常名称可保存。 | [表单校验](../web/e2e/draftSafety.spec.ts) · [任务接口](../server/src/test/java/io/relaydesk/TaskApiTest.java) · [分组接口](../server/src/test/java/io/relaydesk/GroupApiTest.java) |
 | 另一页面更新或删除分组 | 加入名单前重新核对成员。版本冲突、读取失败或合并超限时保留当前输入，已保存任务的名单不变。 | [分组合并](../web/e2e/groups.spec.ts) · [分组快照](../server/src/test/java/io/relaydesk/GroupApiTest.java) |
+| 创建草稿后响应丢失，加入分组新增 0 位 | 保留旧请求、原输入及提示，核对后仍只有一份草稿。 | [草稿核对](../web/e2e/groups.spec.ts) |
+| 分组写入响应丢失 | 只读核对结果，读取失败时保留输入，避免再次提交。 | [分组核对](../web/e2e/groups.spec.ts) |
 
 ## 审核与修订
 
@@ -71,7 +73,9 @@ npm --prefix web run test:e2e -- pagination.spec.ts isolation.spec.ts
 | 投递完成后关闭详情 | 摘要与报表版本相同，无论报表是否已返回都只统计一次。后续独立投递和手动刷新仍更新统计。 | [请求计数](../web/e2e/reportRefresh.spec.ts) |
 | 跨 UTC 日期的首个统计请求失败 | 保留通道和上一次统计，隐藏跟进建议并停用下载。服务恢复后，无需写入任务即可自动核对。 | [跨日恢复](../web/e2e/reportRefresh.spec.ts) |
 | 多条写入待核对，其中一条查询失败 | 其他行正常刷新，新建按钮可用，查不到的行保留待核对标记。 | [工作台局部恢复](../web/e2e/workbenchRecovery.spec.ts) |
+| 详情读到页外投递变化、重试申请响应丢失、单个通道查询失败 | 旧建议和下载不可用，核对后导出实际剩余编号。查询失败仍能切换通道。 | [统计与下载](../web/e2e/reportRefresh.spec.ts) |
 | 无关草稿持续变更 | 原详情可正常打开。同一待核对操作复用进行中的读取，真正的新版本仍需追读。 | [工作台更新](../web/e2e/workbenchRecovery.spec.ts) |
+| 详情返回前目标离开筛选，或筛选外出现新申请 | 关联版本变化时更新详情，旧操作不再出现。 | [关联详情](../web/e2e/workbenchRecovery.spec.ts) |
 | 派生申请已保存但后续读取失败，或关联详情晚于其他标签的操作返回 | 先广播保存结果，重查时只读最新一代。晚到的详情不能重新显示已失效的操作。 | [跨标签与慢响应](../web/e2e/workbenchRecovery.spec.ts) |
 | 统计候选记录的摘要阶段错误、重试来源丢失、隔离后刚恢复快照 | 统计依据快照核对，后台分批修复索引。隔离标记清除前，查看、导出与派生操作保持一致。 | [索引和接口恢复](../server/src/test/java/io/relaydesk/ProjectionRecoveryTest.java) |
 | 到站提醒延迟 299 秒，摘要回填写入曾失败 | 核对原排期一致后立即处理，定时索引不匹配的记录仍待复查。 | [排期核对](../server/src/test/java/io/relaydesk/ProjectionRecoveryTest.java) |
@@ -80,8 +84,11 @@ npm --prefix web run test:e2e -- pagination.spec.ts isolation.spec.ts
 | 两个线程回填同一记录，先成功后失败 | 迟到的失败不能写回隔离标记。即使内存队列为空，复查也能发现数据库中的遗留标记。 | [并发回填](../server/src/test/java/io/relaydesk/IndexRepairTest.java) |
 | 排期时间索引丢失，或回填后转人工确认 | 健康摘要仍可筛选，缺时记录列为待核验。调度按快照恢复，迟到 299 秒的到站提醒当轮派发。清除隔离会更新报表标识。 | [调度恢复](../server/src/test/java/io/relaydesk/IndexRepairTest.java) |
 | 排期缺失复核、身份冲突，或重试未匹配首发失败名单 | 隔离并停止派发，旧格式未记录身份的有效审批仍可用。 | [恢复校验](../server/src/test/java/io/relaydesk/ActiveHistoryRecoveryTest.java) |
+| 来源自指、同源旧排期回滚、排期时间矛盾或已知提交与审核身份冲突 | 给出隔离诊断，异常记录不能执行。同一首发并发写入仅保留一次实际重试。 | [恢复校验](../server/src/test/java/io/relaydesk/ActiveHistoryRecoveryTest.java) |
 | 重试中同时出现恢复、失败和被拦截的编号 | 页面与 CSV 排除已恢复编号，按每个剩余编号显示实际投递任务及建议。 | [历史回执](../server/src/test/java/io/relaydesk/HistoricalAudienceTest.java) · [名单下载](../web/e2e/insights.spec.ts) |
 | 摘要筛选、翻页与关联申请 | 首屏只返回 8 条摘要，按名称和编号跨页查找，打开详情才读取关联快照，失效版本无法修改摘要。 | [工作台接口](../server/src/test/java/io/relaydesk/WorkbenchApiTest.java) · [浏览器](../web/e2e/workbench.spec.ts) |
+| 连续输入关键词及慢请求返回 | 连续键入合并查询，失效请求取消，列表匹配最终输入。 | [工作台搜索](../web/e2e/workbench.spec.ts) |
+| H2 巡检、空隔离复查与摘要查询 | 对照执行计划和扫描量，检查计数与分页。 | [执行计划](../server/src/test/java/io/relaydesk/WorkbenchQueryPlanTest.java) |
 | 升级旧库时摘要回填失败 | 暂时禁止写入摘要，模拟无排期的旧草稿首次回填失败。恢复写入后，后台复查能让任务重新出现在列表，更新变更标识且保留原版本。 | [分页和恢复](../server/src/test/java/io/relaydesk/TaskPageTest.java) |
 | 旧库待核验、隔离和索引写入失败 | 待核验与已隔离分别计数，无法投影的来源编号保留原因。连续写入失败时，同批已修复的正常任务仍能恢复显示。 | [复查和回填](../server/src/test/java/io/relaydesk/TaskPageTest.java) · [工作台计数](../server/src/test/java/io/relaydesk/WorkbenchApiTest.java) |
 | 筛选失败、详情迟到或跨过 UTC 午夜 | 隐藏与当前筛选不符的行，保留编辑内容和关闭操作。即使任务没有写入，跨日后也重新核对重试资格。 | [工作台操作与跨日](../web/e2e/workbenchNavigation.spec.ts) |

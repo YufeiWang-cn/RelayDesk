@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
-import { actorHeaders, advanceTask, createDraft } from './actors'
+import { actorHeaders, advanceTask, createDraft, detailActor } from './actors'
 import type { Task } from '../src/relay'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -52,6 +52,19 @@ async function unrelatedUpdates(request: APIRequestContext, page: Page) {
   }
 }
 
+test('a known submitter cannot review a task with a missing legacy creator', async ({ request, page }) => {
+  const task = await advanceTask(request, await draft(request), 'SUBMIT')
+  task.events[0].actor = 'LEGACY'
+  task.events[1].actor = 'ADMIN'
+  await page.route('**/api/tasks/' + task.id + '/family', route => route.fulfill({ json: [task] }))
+  await open(page, task)
+  await detailActor(page).selectOption('ADMIN')
+  await expect(page.locator('dialog')).toContainText('不能审核自己创建的任务')
+  await expect(button(page, '初审通过')).toHaveCount(0)
+  await detailActor(page).selectOption('REVIEWER')
+  await expect(button(page, '初审通过')).toBeEnabled()
+})
+
 test('unrelated list changes do not discard a valid slow family response', async ({ request, page }) => {
   const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM')
   await pausePolling(page)
@@ -63,6 +76,40 @@ test('unrelated list changes do not discard a valid slow family response', async
   await expect(button(page, '模拟发送')).toBeEnabled()
   expect(held.reads()).toBe(1)
 })
+
+for (const derived of [false, true]) {
+  test('a family read overtaken by a change outside the filter · ' + (derived ? 'new retry' : 'sent'), async ({ request, page }) => {
+    let task = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM')
+    if (derived) task = await advanceTask(request, task, 'DISPATCH')
+    await pausePolling(page)
+    await page.goto('/')
+    const filter = '**/api/tasks?stage=' + task.status
+    const selected = page.waitForResponse(filter)
+    await page.getByLabel('任务状态').selectOption(task.status)
+    await (await selected).finished()
+    await expect(button(page, '刷新数据')).toBeEnabled()
+    const held = await holdFirstFamily(page, task)
+    if (derived) {
+      const saved = await request.post('/api/tasks/' + task.id + '/retry-draft', {
+        headers: actorHeaders('AUTHOR'), data: { version: task.version },
+      })
+      expect(saved.status()).toBe(201)
+    } else await advanceTask(request, task, 'DISPATCH')
+    const changed = page.waitForResponse(filter)
+    await page.clock.runFor(2501)
+    await (await changed).finished()
+    await expect(button(page, '刷新数据')).toBeEnabled()
+    await expect(row(page, task.id)).toHaveCount(derived ? 1 : 0)
+    held.release()
+    await expect(page.locator('dialog .detail-title')).toContainText('已完成')
+    await expect(button(page, '模拟发送')).toHaveCount(0)
+    if (derived) {
+      await expect(button(page, '重试失败项')).toHaveCount(0)
+      await expect(button(page, '查看重试任务')).toBeVisible()
+    }
+    expect(held.reads()).toBe(2)
+  })
+}
 
 test('a new application on the list invalidates its slow parent read without a broadcast', async ({ request, page }) => {
   const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')

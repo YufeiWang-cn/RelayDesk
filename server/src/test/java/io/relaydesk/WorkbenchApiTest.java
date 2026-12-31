@@ -111,11 +111,19 @@ class WorkbenchApiTest {
         save(draft("unrelated"));
         mvc.perform(get("/api/tasks/rev2/family")).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Relay-List-Token", store.changeToken()))
+                .andExpect(header().string("X-Relay-Report-Token", store.reportToken()))
                 .andExpect(jsonPath("$[*].id", contains("rev2", "source", "rev1", "retry")))
                 .andExpect(jsonPath("$[0].receipts.length()").value(10))
                 .andExpect(jsonPath("$[2].status").value("CANCELLED"))
                 .andExpect(jsonPath("$[3].sourceTaskId").value("rev2"));
         mvc.perform(get("/api/tasks/missing/family")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/tasks/rev2/family-versions")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.containsInAnyOrder("rev2", "source", "rev1", "retry")))
+                .andExpect(jsonPath("$[?(@.id == 'retry')].version", contains(1)))
+                .andExpect(jsonPath("$[*].receipts").isEmpty())
+                .andExpect(jsonPath("$[*].content").isEmpty());
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.relaydesk;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.Status;
 import io.relaydesk.domain.Task;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -32,7 +33,8 @@ class TaskStore {
     static final int BATCH_SIZE = 100;
     record Saved(Task task, boolean created) {}
     record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot, Projection projection,
-                       String issue, long indexRevision, SnapshotIsolation.Source source) {}
+                       String issue, long indexRevision, SnapshotIsolation.Source source, String sentFor,
+                       List<SnapshotIsolation.Peer> peers) {}
     record Projection(String title, String channel, String stage, OffsetDateTime created, Integer size,
                       String retryOrigin, String revisionOrigin, Boolean reportCandidate) {
         static Projection of(Task task) {
@@ -58,7 +60,13 @@ class TaskStore {
             CASE WHEN retry_origin IS NOT NULL THEN
                 (SELECT original.revision FROM message_task original
                  WHERE original.task_id = message_task.retry_origin AND original.summary_issue IS NULL)
-            END AS source_revision
+            END AS source_revision, retry_sent_for,
+            CASE WHEN retry_origin IS NOT NULL AND COALESCE(summary_stage, '') NOT IN
+                    ('COMPLETED', 'CANCELLED', 'EXPIRED', 'REJECTED') THEN
+                ARRAY(SELECT ROW(peer.task_id, peer.revision, peer.snapshot, peer.summary_issue, peer.retry_sent_for)
+                      FROM message_task peer WHERE peer.retry_origin = message_task.retry_origin
+                      AND peer.task_id <> message_task.task_id)
+            END AS retry_peers
             """;
     private static final String RUNNABLE = "(summary_issue IS NULL OR summary_issue = 'SUMMARY_WRITE_FAILED')";
     // A restart always invalidates the browser's last view, even with an empty database.
@@ -178,11 +186,11 @@ class TaskStore {
             jdbc.sql("""
                     INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at,
                         summary_title, summary_channel, summary_stage, summary_created, summary_size, retry_origin, revision_origin,
-                        report_candidate)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        report_candidate, retry_sent_for)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """).params(task.id(), key, body, task.version(), write(task), dueTime(task), view.title(),
                             view.channel(), view.stage(), view.created(), view.size(), view.retryOrigin(), view.revisionOrigin(),
-                            view.reportCandidate()).update();
+                            view.reportCandidate(), sentFor(task)).update();
             changed(affectsReport(task));
             return new Saved(task, true);
         } catch (DuplicateKeyException duplicate) {
@@ -202,17 +210,41 @@ class TaskStore {
         return replaceIfCurrent(task, expectedVersion, true);
     }
 
+    private static String sentFor(Task task) {
+        return task.status() == Status.COMPLETED ? task.sourceTaskId() : null;
+    }
+
     private boolean replaceIfCurrent(Task task, long expectedVersion, boolean scheduler) {
+        String claim = sentFor(task);
+        if (claim != null) {
+            // A successor may have appeared since the manual action or timer read this plan.
+            var entry = lookup(task.id());
+            if (entry.revision() != expectedVersion) return false;
+            var check = isolation.forRepair(entry);
+            if (check.error() != null || !claim.equals(check.task().sourceTaskId())
+                    || check.task().generation() != task.generation()) return false;
+        }
+        try {
+            return update(task, expectedVersion, scheduler, claim);
+        } catch (DuplicateKeyException duplicate) {
+            // The unique claim and the simulated receipts commit together, even across service instances.
+            if (claim == null) throw duplicate;
+            isolation.remember(task.id());
+            return false;
+        }
+    }
+
+    private boolean update(Task task, long expectedVersion, boolean scheduler, String claim) {
         var view = Projection.of(task);
         boolean saved = jdbc.sql("""
                 UPDATE message_task SET revision = ?, snapshot = ?, scheduled_at = ?, summary_issue = NULL,
                     summary_title = ?, summary_channel = ?, summary_stage = ?, summary_created = ?,
-                    summary_size = ?, retry_origin = ?, revision_origin = ?, report_candidate = ?
-                WHERE task_id = ? AND revision = ? AND
+                    summary_size = ?, retry_origin = ?, revision_origin = ?, report_candidate = ?, retry_sent_for = ?
+                WHERE task_id = ? AND revision = ? AND retry_sent_for IS NULL AND
                 """ + (scheduler ? RUNNABLE : "summary_issue IS NULL"))
                 .params(task.version(), write(task), dueTime(task), view.title(), view.channel(), view.stage(),
                         view.created(), view.size(), view.retryOrigin(), view.revisionOrigin(), view.reportCandidate(),
-                        task.id(), expectedVersion).update() == 1;
+                        claim, task.id(), expectedVersion).update() == 1;
         // Even a scheduler transition to ON_HOLD can clear SUMMARY_WRITE_FAILED and change report isolation.
         if (saved) changed(scheduler || affectsReport(task));
         return saved;
@@ -251,17 +283,36 @@ class TaskStore {
                         rs.getObject("summary_created", OffsetDateTime.class), rs.getObject("summary_size", Integer.class),
                         rs.getString("retry_origin"), rs.getString("revision_origin"), rs.getObject("report_candidate", Boolean.class)),
                 rs.getString("summary_issue"), rs.getLong("index_revision"),
-                SnapshotIsolation.Source.from(rs.getString("source_snapshot"), rs.getLong("source_revision")));
+                SnapshotIsolation.Source.from(rs.getString("source_snapshot"), rs.getLong("source_revision")),
+                rs.getString("retry_sent_for"), peers(rs));
+    }
+
+    // H2 exposes each ROW inside the correlated ARRAY as a single-row JDBC result set.
+    // Null means the index did not suggest an active retry. Inspect a conflicting snapshot separately.
+    private static List<SnapshotIsolation.Peer> peers(ResultSet rs) throws SQLException {
+        var array = rs.getArray("retry_peers");
+        if (array == null) return null;
+        try {
+            var peers = new ArrayList<SnapshotIsolation.Peer>();
+            for (Object value : (Object[]) array.getArray()) {
+                try (ResultSet peer = (ResultSet) value) {
+                    if (peer.next()) peers.add(SnapshotIsolation.Peer.read(peer));
+                }
+            }
+            return peers;
+        } finally {
+            array.free();
+        }
     }
 
     private IndexedPage indexedPage(int limit, Long before) {
-        return indexedPage(limit, before, "1 = 1");
+        return indexedPage(limit, before, "1 = 1", "seq DESC");
     }
 
-    private IndexedPage indexedPage(int limit, Long before, String condition) {
+    private IndexedPage indexedPage(int limit, Long before, String condition, String order) {
         String query = "SELECT seq, " + COLUMNS + " FROM message_task WHERE " + condition;
         if (before != null) query += " AND seq < ?";
-        var statement = jdbc.sql(query + " ORDER BY seq DESC LIMIT ?");
+        var statement = jdbc.sql(query + " ORDER BY " + order + " LIMIT ?");
         if (before != null) statement.param(before);
         return statement.param(limit + 1).query(rs -> {
             var rows = new ArrayList<IndexedTask>(limit);
@@ -289,7 +340,8 @@ class TaskStore {
     // Visit one bounded slice independent of the report predicate. Newer inserts wait for the next sweep.
     // Already isolated records have their own repair queue and cannot crowd out this scan.
     Long auditProjections(Long before) {
-        var page = indexedPage(BATCH_SIZE, before, "summary_issue IS NULL");
+        // H2 needs the constant leading key in ORDER BY to stop the index scan at the page boundary.
+        var page = indexedPage(BATCH_SIZE, before, "summary_issue IS NULL", "summary_issue DESC, seq DESC");
         repairBatch(page.rows());
         return page.nextBefore();
     }
@@ -297,7 +349,8 @@ class TaskStore {
     // Missing timers never appear in the due index. Verify a bounded slice before dispatch, even without UI reads.
     void repairMissingTimers() {
         var page = indexedPage(BATCH_SIZE, missingTimerBefore,
-                "summary_stage = 'SCHEDULED' AND scheduled_at IS NULL AND summary_issue IS NULL");
+                "summary_stage = 'SCHEDULED' AND scheduled_at IS NULL AND summary_issue IS NULL",
+                "summary_stage DESC, scheduled_at DESC, seq DESC");
         repairBatch(page.rows());
         missingTimerBefore = page.nextBefore();
     }
@@ -352,7 +405,7 @@ class TaskStore {
     // Include persisted issues even while startup is still discovering candidates for the in-memory queue.
     SnapshotIsolation.Report diagnostics() {
         var known = new LinkedHashSet<>(isolation.knownIds());
-        known.addAll(jdbc.sql("SELECT task_id FROM message_task WHERE summary_issue IS NOT NULL ORDER BY seq DESC")
+        known.addAll(jdbc.sql("SELECT task_id FROM message_task WHERE summary_state = 'ISOLATED' ORDER BY summary_state DESC, seq DESC")
                 .query(String.class).list());
         var ids = List.copyOf(known);
         var items = new ArrayList<SnapshotIsolation.Item>();
@@ -376,9 +429,9 @@ class TaskStore {
     @Scheduled(initialDelay = 5000, fixedDelay = 5000)
     void recheckIsolated() {
         // Rediscover persisted markers independently of process-local state. Seek past permanent failures.
-        String query = "SELECT seq, task_id FROM message_task WHERE summary_issue IS NOT NULL";
+        String query = "SELECT seq, task_id FROM message_task WHERE summary_state = 'ISOLATED'";
         if (isolatedBefore != null) query += " AND seq < ?";
-        var statement = jdbc.sql(query + " ORDER BY seq DESC LIMIT ?");
+        var statement = jdbc.sql(query + " ORDER BY summary_state DESC, seq DESC LIMIT ?");
         if (isolatedBefore != null) statement.param(isolatedBefore);
         isolatedBefore = statement.param(BATCH_SIZE + 1).query(rs -> {
             long last = 0;

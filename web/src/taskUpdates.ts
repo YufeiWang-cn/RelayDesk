@@ -1,12 +1,13 @@
 import { onBeforeUnmount, onMounted, reactive } from 'vue'
 import type { Task } from './relay'
-import { readFamily } from './workbench'
+import { matchesFamily, readFamily } from './workbench'
 
 type Version = Pick<Task, 'id' | 'version' | 'sourceTaskId' | 'revisionOf'>
 type Observation = { version: number, origin?: string }
 
 // A same-origin notification is only a hint. The receiving tab must read the task from the API.
-export function useTaskUpdates(current: (id: string) => Version | undefined, check: () => void) {
+export function useTaskUpdates(current: (id: string) => Version | undefined, check: () => void,
+                               listToken: () => string | undefined, observeReport: (token: string) => void) {
   const pending = reactive(new Map<string, number>())
   // Creating another attempt never increments the original's version.
   const origins = reactive(new Map<string, string>())
@@ -49,8 +50,11 @@ export function useTaskUpdates(current: (id: string) => Version | undefined, che
     reads.add(seen)
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
-        const family = await readFamily(id, minimumVersion)
+        const before = listToken()
+        const { tasks: family, listToken: captured, reportToken } = await readFamily(id, minimumVersion)
         const members = new Map(family.map(t => [t.id, t]))
+        // A task can leave the filter, or a child may never appear on this page.
+        if (before !== listToken() && captured !== listToken() && !await matchesFamily(id, members)) continue
         const task = members.get(id)!
         const parent = task.sourceTaskId ?? task.revisionOf
         // A new child or sibling does not increment the version of the task we opened.
@@ -59,7 +63,10 @@ export function useTaskUpdates(current: (id: string) => Version | undefined, che
           (hint.origin === id || hint.origin === parent) && !members.has(key))
         if (!missing && family.every(t => t.version >= Math.max(
           current(t.id)?.version ?? 0, pending.get(t.id) ?? 0, seen.get(t.id)?.version ?? 0,
-        ))) return family
+        ))) {
+          if (reportToken) observeReport(reportToken)
+          return family
+        }
       }
     } finally { reads.delete(seen) }
     throw new Error('任务或关联申请已变化，请重新打开详情。')

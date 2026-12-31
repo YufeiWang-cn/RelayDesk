@@ -25,12 +25,42 @@ test('switching filters hides stale matches and ignores an earlier slow response
   await search.fill('RD-1006')
   await request
   await expect(rows).toHaveCount(0)
+  const cancelled = page.waitForEvent('requestfailed', req => req.url().endsWith('/api/tasks?q=RD-1006'))
   await search.fill('RD-1005')
   await expect(rows).toHaveText(['RD-1005'])
-  const old = page.waitForResponse('**/api/tasks?q=RD-1006')
   release()
-  await (await old).finished()
+  expect((await cancelled).failure()?.errorText).toContain('ABORTED')
   await expect(rows).toHaveText(['RD-1005'])
+})
+
+test('rapid typing requests only the final query, while filters and clearing are immediate', async ({ page }) => {
+  await page.clock.install({ time: new Date('2099-01-03T08:30:45Z') })
+  await page.clock.pauseAt(new Date('2099-01-03T08:31:45Z'))
+  await page.goto('/')
+  await expect(page.locator('tbody tr')).toHaveCount(8)
+  const reads: string[] = []
+  page.on('request', req => {
+    if (collection.test(req.url())) reads.push(new URL(req.url()).search)
+  })
+  const search = page.getByRole('searchbox')
+  for (const char of 'QuarterlyReport') {
+    await search.pressSequentially(char)
+    await page.clock.runFor(35)
+  }
+  expect(reads).toEqual([])
+  await expect(page.getByText('正在加载', { exact: true })).toBeVisible()
+  await expect(page.getByText('数据暂不可用', { exact: true })).toHaveCount(0)
+  await page.clock.runFor(200)
+  await expect(page.getByText('没有符合条件的结果', { exact: true })).toBeVisible()
+  expect(reads).toEqual(['?q=QuarterlyReport'])
+  const filter = page.waitForResponse(collection)
+  await page.getByLabel('投递通道').selectOption('SMS')
+  await (await filter).finished()
+  const clear = page.waitForResponse(collection)
+  await search.clear()
+  await (await clear).finished()
+  await expect(page.locator('tbody tr').first()).toBeVisible()
+  expect(reads.slice(1)).toEqual(['?channel=SMS&q=QuarterlyReport', '?channel=SMS'])
 })
 
 test('summary pagination searches across pages and fetches details only when opened', async ({ page, request }) => {

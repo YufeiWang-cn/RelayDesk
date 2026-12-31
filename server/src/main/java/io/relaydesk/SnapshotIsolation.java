@@ -2,11 +2,16 @@ package io.relaydesk;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.relaydesk.domain.Action;
 import io.relaydesk.domain.ReceiptStatus;
+import io.relaydesk.domain.Status;
 import io.relaydesk.domain.Task;
 import io.relaydesk.domain.Template;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -19,13 +24,20 @@ final class SnapshotIsolation {
     enum Code {
         UNREADABLE_SNAPSHOT, ID_MISMATCH, VERSION_MISMATCH, INVALID_ORIGIN, PROJECTION_FAILED,
         BODY_DATE_MISMATCH, BLOCKED_RECIPIENT_MISMATCH, INVALID_RECIPIENT_LIST, SUMMARY_WRITE_FAILED,
-        INVALID_APPROVAL_HISTORY, RETRY_SOURCE_UNAVAILABLE, RETRY_SOURCE_MISMATCH
+        INVALID_APPROVAL_HISTORY, RETRY_SOURCE_UNAVAILABLE, RETRY_SOURCE_MISMATCH,
+        SCHEDULE_TIME_MISMATCH, RETRY_HISTORY_CONFLICT
     }
     // These are the saved V2 suffixes. The rest of the historical prose can differ from today's catalog.
     private static final Pattern DATED_END = Pattern.compile(
             "(活动日期|调研截止日期)：([0-9]{4}-[0-9]{2}-[0-9]{2})。\\s*\\z", Pattern.UNICODE_CHARACTER_CLASS);
     record Item(String id, Code code) {}
     record Report(int isolatedCount, List<Item> items) {}
+    record Peer(String id, long revision, String snapshot, boolean unavailable) {
+        static Peer read(ResultSet row) throws SQLException {
+            return new Peer(row.getString(1), row.getLong(2), row.getString(3),
+                    row.getString(4) != null || row.getString(5) != null);
+        }
+    }
     record Source(String snapshot, long revision) {
         static Source from(String snapshot, long revision) {
             return snapshot == null ? null : new Source(snapshot, revision);
@@ -78,8 +90,8 @@ final class SnapshotIsolation {
         Check result = inspectSnapshot(row.id(), row.revision(), row.snapshot());
         if (result.error() != null) return result;
         Task task = result.task();
+        if (!task.status().isTerminal() && row.sentFor() != null) return new Check(null, Code.RETRY_HISTORY_CONFLICT);
         if (task.status().isTerminal() || task.sourceTaskId() == null) return result;
-        if (task.sourceTaskId().equals(task.id())) return new Check(null, Code.RETRY_SOURCE_MISMATCH);
 
         // A pre-upgrade or damaged index might not point to the source named in the snapshot.
         // Only in that case look up the actual ID separately. Inspect one level, even for cyclic records.
@@ -91,7 +103,37 @@ final class SnapshotIsolation {
         Check original = inspectSnapshot(task.sourceTaskId(), source.revision(), source.snapshot());
         if (original.error() != null) return new Check(null, Code.RETRY_SOURCE_UNAVAILABLE);
         if (!task.matchesRetrySource(original.task())) return new Check(null, Code.RETRY_SOURCE_MISMATCH);
+        List<Peer> peers = task.sourceTaskId().equals(row.projection().retryOrigin()) && row.peers() != null
+                ? row.peers()
+                : jdbc.sql("""
+                        SELECT task_id, revision, snapshot, summary_issue, retry_sent_for FROM message_task
+                        WHERE retry_origin = ? AND task_id <> ?
+                        """).params(task.sourceTaskId(), task.id()).query((rs, i) -> Peer.read(rs)).list();
+        if (!latestUnsentRetry(task, peers, original.task())) return new Check(null, Code.RETRY_HISTORY_CONFLICT);
         return result;
+    }
+
+    // No ordering by database insertion time. Every peer must belong to this exact predecessor chain.
+    private boolean latestUnsentRetry(Task task, List<Peer> peers, Task source) {
+        if (peers.size() != task.generation() - 1) return false;
+        if (peers.isEmpty()) return true;
+        var history = new HashMap<String, Task>();
+        for (Peer peer : peers) {
+            if (peer.unavailable()) return false;
+            var previous = inspectSnapshot(peer.id(), peer.revision(), peer.snapshot());
+            if (previous.error() != null) return false;
+            Task prior = previous.task();
+            if ((prior.status() != Status.REJECTED && prior.status() != Status.CANCELLED)
+                    || !prior.matchesRetrySource(source)
+                    || prior.events().stream().anyMatch(event -> event.action() == Action.DISPATCH)) return false;
+            history.put(prior.id(), prior);
+        }
+        while (task.generation() > 1) {
+            Task prior = history.get(task.previousAttemptId());
+            if (prior == null || prior.generation() != task.generation() - 1) return false;
+            task = prior;
+        }
+        return true;
     }
 
     private Check inspectSnapshot(String id, long revision, String snapshot) {
@@ -105,6 +147,7 @@ final class SnapshotIsolation {
             if (!task.status().isTerminal() && !task.hasValidApprovalHistory()) {
                 return new Check(null, Code.INVALID_APPROVAL_HISTORY);
             }
+            if (!task.hasConsistentScheduleTime()) return new Check(null, Code.SCHEDULE_TIME_MISMATCH);
             // Some invalid calendar values only surface when deriving the next check.
             task.nextCheckAt();
         } catch (JsonProcessingException | DateTimeException | IllegalArgumentException invalid) {
@@ -112,6 +155,8 @@ final class SnapshotIsolation {
         }
         if (invalidOrigin(task.sourceTaskId()) || invalidOrigin(task.revisionOf())) return new Check(null, Code.INVALID_ORIGIN);
         if (!id.equals(task.id())) return new Check(null, Code.ID_MISMATCH);
+        if (id.equals(task.revisionOf())) return new Check(null, Code.INVALID_ORIGIN);
+        if (id.equals(task.sourceTaskId())) return new Check(null, Code.RETRY_SOURCE_MISMATCH);
         if (revision != task.version()) return new Check(task, Code.VERSION_MISMATCH);
         return new Check(task, null);
     }

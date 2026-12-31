@@ -11,7 +11,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Collectors;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -28,18 +27,45 @@ class WorkbenchApi {
                    Instant scheduledAt, int recipientCount, String sourceTaskId, String revisionOf) {}
     record Page(List<Summary> rows, int page, int total, int all, int audit, int approved, int completed,
                 int isolated, int pending, String token, String reportToken) {}
-    // Keep incomplete indexes out of both the page and its counters until repair. A healthy page never
-    // needs to decode a snapshot, and a missing timer cannot fail conversion of its neighbours.
+    private static final List<String> STAGES = enumNames(Status.values());
+    private static final List<String> CHANNELS = enumNames(Channel.values());
+    // Keep the enum check separate from structural validity so H2 can seek in task_state_seq.
     private static final String VISIBLE = """
-            summary_issue IS NULL AND summary_stage IN (%s) AND summary_channel IN (%s)
-            AND revision > 0 AND TRIM(summary_title) <> '' AND summary_created IS NOT NULL AND summary_size > 0
-            AND (retry_origin IS NULL OR (retry_origin <> task_id AND TRIM(retry_origin) <> '' AND revision_origin IS NULL))
-            AND (revision_origin IS NULL OR (revision_origin <> task_id AND TRIM(revision_origin) <> ''))
-            AND (summary_stage <> 'SCHEDULED' OR scheduled_at IS NOT NULL)
-            """.formatted(enumValues(Status.values()), enumValues(Channel.values()));
+            summary_state = 'INDEXED' AND (summary_stage IN ('%s') AND summary_channel IN ('%s')) IS TRUE
+            """.formatted(String.join("','", STAGES), String.join("','", CHANNELS));
 
-    private static String enumValues(Enum<?>[] values) {
-        return Arrays.stream(values).map(value -> "'" + value.name() + "'").collect(Collectors.joining(","));
+    private static List<String> enumNames(Enum<?>[] values) {
+        return Arrays.stream(values).map(Enum::name).toList();
+    }
+
+    private record Counts(int all, int audit, int approved, int completed, int isolated, int pending, int matching) {}
+
+    // Aggregate the covering index once per read. Only keyword searches need a separate count of titles.
+    private Counts counts(String stage, String channel) {
+        return jdbc.sql("""
+                SELECT summary_state, summary_stage, summary_channel, COUNT(*) FROM message_task
+                GROUP BY summary_state, summary_stage, summary_channel
+                """).query(rs -> {
+            int all = 0, audit = 0, approved = 0, completed = 0, isolated = 0, pending = 0, matching = 0;
+            while (rs.next()) {
+                String state = rs.getString(1), status = rs.getString(2), medium = rs.getString(3);
+                int n = rs.getInt(4);
+                if ("ISOLATED".equals(state)) {
+                    isolated += n;
+                } else if (!"INDEXED".equals(state) || !STAGES.contains(status) || !CHANNELS.contains(medium)) {
+                    pending += n;
+                } else {
+                    all += n;
+                    boolean inReview = "PENDING".equals(status) || "REVIEW".equals(status);
+                    if (inReview) audit += n;
+                    if ("APPROVED".equals(status)) approved += n;
+                    if ("COMPLETED".equals(status)) completed += n;
+                    if ((stage == null || stage.equals(status) || ("AUDIT".equals(stage) && inReview))
+                            && (channel == null || channel.equals(medium))) matching += n;
+                }
+            }
+            return new Counts(all, audit, approved, completed, isolated, pending, matching);
+        });
     }
 
     private final TaskStore store;
@@ -64,7 +90,31 @@ class WorkbenchApi {
     @GetMapping("/tasks/{id}/family")
     @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)
     ResponseEntity<List<Task>> family(@PathVariable String id) {
-        return fresh(store.family(id));
+        String before = store.changeToken();
+        var tasks = store.family(id);
+        // The list marker precedes the read. The report marker signals that older totals may be stale.
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header("X-Relay-List-Token", before)
+                .header("X-Relay-Report-Token", store.reportToken())
+                .body(tasks);
+    }
+
+    record FamilyVersion(String id, long version) {}
+
+    // Compare the entire family independently of pagination without transferring message bodies again.
+    @GetMapping("/tasks/{id}/family-versions")
+    @Transactional(readOnly = true, isolation = Isolation.SERIALIZABLE)
+    ResponseEntity<List<FamilyVersion>> familyVersions(@PathVariable String id) {
+        String parent = jdbc.sql("""
+                SELECT COALESCE(retry_origin, revision_origin, task_id) FROM message_task
+                WHERE task_id = ? AND summary_issue IS NULL
+                """).param(id).query(String.class).optional().orElse(null);
+        if (parent == null) return fresh(List.of());
+        return fresh(jdbc.sql("""
+                SELECT task_id, revision FROM message_task WHERE summary_issue IS NULL AND
+                  (task_id IN (?, ?) OR retry_origin IN (?, ?) OR revision_origin IN (?, ?))
+                """).params(id, parent, id, parent, id, parent)
+                .query((rs, i) -> new FamilyVersion(rs.getString(1), rs.getLong(2))).list());
     }
 
     @GetMapping(value = "/tasks", headers = "X-Relay-View=summary")
@@ -90,39 +140,36 @@ class WorkbenchApi {
             where += " AND summary_channel = ?";
             args.add(Channel.valueOf(channel).name());
         }
-        if (keyword != null && !keyword.isBlank()) {
+        boolean searching = keyword != null && !keyword.isBlank();
+        if (searching) {
             where += " AND LOCATE(?, LOWER(summary_title || ' ' || task_id)) > 0";
             args.add(keyword.strip().toLowerCase(Locale.ROOT));
         }
         // Capture before the first read so a concurrent commit can only cause an extra refresh.
         String token = store.changeToken();
         String reportToken = store.reportToken();
-        int[] counts = jdbc.sql("""
-                SELECT COUNT(CASE WHEN ready THEN 1 END), COUNT(summary_issue),
-                    COUNT(CASE WHEN ready AND summary_stage IN ('PENDING','REVIEW') THEN 1 END),
-                    COUNT(CASE WHEN ready AND summary_stage = 'APPROVED' THEN 1 END),
-                    COUNT(CASE WHEN ready AND summary_stage = 'COMPLETED' THEN 1 END),
-                    COUNT(CASE WHEN ready IS NOT TRUE AND summary_issue IS NULL THEN 1 END)
-                FROM (SELECT summary_stage, summary_issue, %s AS ready FROM message_task) summaries
-                """.formatted(VISIBLE)).query((rs, i) -> new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3), rs.getInt(4),
-                        rs.getInt(5), rs.getInt(6)}).single();
-        int total = args.isEmpty() && stage == null ? counts[0]
-                : jdbc.sql("SELECT COUNT(*) FROM message_task" + where).params(args).query(Integer.class).single();
+        Counts counts = counts(stage, channel);
+        int total = searching ? jdbc.sql("SELECT COUNT(*) FROM message_task" + where).params(args)
+                .query(Integer.class).single() : counts.matching();
         page = Math.min(page, Math.max(1, (total - 1) / size + 1));
         args.add(size);
         args.add((page - 1) * size);
+        // Include each index's constant leading key in the sort. Ordering by seq alone makes H2 sort all matches.
+        boolean byStage = stage != null && !"AUDIT".equals(stage);
+        String index = byStage ? "task_stage_seq" : "task_state_seq";
+        String order = byStage ? "summary_stage DESC, seq DESC" : "summary_state DESC, seq DESC";
         var rows = jdbc.sql("""
                 SELECT task_id, revision, summary_title, summary_channel, summary_stage,
-                    summary_created, scheduled_at, summary_size, retry_origin, revision_origin FROM message_task
-                """ + where + " ORDER BY seq DESC LIMIT ? OFFSET ?").params(args).query((rs, i) -> {
+                    summary_created, scheduled_at, summary_size, retry_origin, revision_origin FROM message_task USE INDEX (%s)
+                """.formatted(index) + where + " ORDER BY " + order + " LIMIT ? OFFSET ?").params(args).query((rs, i) -> {
             Status status = Status.valueOf(rs.getString(5));
             return new Summary(rs.getString(1), rs.getLong(2), rs.getString(3), Channel.valueOf(rs.getString(4)),
                     status, rs.getObject(6, OffsetDateTime.class).toInstant(),
                     status == Status.SCHEDULED ? rs.getObject(7, OffsetDateTime.class).toInstant() : null,
                     rs.getInt(8), rs.getString(9), rs.getString(10));
         }).list();
-        return fresh(new Page(rows, page, total, counts[0], counts[2], counts[3], counts[4], counts[1], counts[5],
-                token, reportToken));
+        return fresh(new Page(rows, page, total, counts.all(), counts.audit(), counts.approved(), counts.completed(),
+                counts.isolated(), counts.pending(), token, reportToken));
     }
 
     private static int number(String value, int fallback, int max) {

@@ -32,8 +32,11 @@ export function taskAccess(task: Task, actor: Actor) {
   const reviewer = recordedActor(task.events.find(e => e.action === 'APPROVE')?.actor, 'REVIEWER')
   const role = initial ? 'REVIEWER' : 'VERIFIER'
   const repeat = !initial && actor === reviewer
-  const canAct = !owner && !repeat && (actor === role || actor === 'ADMIN')
-  const reason = owner ? '不能审核自己创建的任务。' : repeat ? '不能同时担任初审和复核。' : ''
+  // A legacy creation may omit the actor while owner-only actions still identify a participant.
+  const participated = owner || task.events.some(e => e.actor === actor &&
+    ['EDIT', 'SUBMIT', 'SCHEDULE', 'UNSCHEDULE', 'RELEASE'].includes(e.action))
+  const canAct = !participated && !repeat && (actor === role || actor === 'ADMIN')
+  const reason = participated ? '不能审核自己创建的任务。' : repeat ? '不能同时担任初审和复核。' : ''
   return {
     canCancel, canAct,
     hint: canAct ? '' : reason + '请切换为「' + demoActors[role] + '」' + (initial ? '进行初审。' : '进行复核。'),

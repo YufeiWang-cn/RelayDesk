@@ -9,11 +9,12 @@ const props = defineProps<{
   tasks: Task[], remote: boolean, revision: number, localRevision: number, isolated: number, verifying: boolean
   reportToken?: string, pendingDeliveries: { id: string, channel: Channel }[]
 }>()
-const emit = defineEmits<{ open: [id: string] }>()
+const emit = defineEmits<{ open: [id: string], reported: [token: string | null] }>()
 const selected = ref<Channel | 'ALL'>('ALL')
 const pendingDelivery = computed(() => props.pendingDeliveries.find(item =>
   selected.value === 'ALL' || selected.value === item.channel))
 const serverReport = shallowRef<Report>()
+const hasReport = computed(() => !props.remote || !!serverReport.value)
 const appliedRevision = ref(props.localRevision)
 const appliedDay = ref(Math.floor(Date.now() / 86_400_000))
 const retryDelays = [2000, 5000, 15000]
@@ -84,6 +85,7 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
         }
         serverReport.value = result
         servedToken = headers.get('X-Relay-Report-Token')
+        emit('reported', servedToken)
         servedRevision = revision
         appliedDay.value = day
         appliedRevision.value = local
@@ -151,7 +153,6 @@ const emptyTitle = computed(() => {
 
 <template>
   <div v-if="reportError" class="notice error" role="alert">未能更新分析。{{ reportError }} 请点击顶栏刷新数据。</div>
-  <div v-if="remote && !serverReport && pending" class="empty" role="status">正在核对投递结果…</div>
   <p v-if="pendingDelivery" class="notice external-update" role="status">
     {{ channels[pendingDelivery.channel].name }}投递结果待核对，已暂停当前范围的名单导出和跟进建议。
     <button type="button" class="text-btn" @click="emit('open', pendingDelivery.id)">核对投递任务</button>
@@ -162,9 +163,13 @@ const emptyTitle = computed(() => {
   <p v-else-if="pending && serverReport" class="notice external-update" role="status">
     正在更新，当前展示和导出的是 {{ localTime(serverReport.observedAt, true) }} 的统计结果。
   </p>
-  <div v-if="!remote || serverReport" class="delivery-insights" :aria-busy="pending">
+  <div class="delivery-insights" :aria-busy="pending">
     <div class="overview">
-      <section class="summary board" aria-label="送达概览" aria-live="polite">
+      <div v-if="!hasReport" class="empty board" role="status">
+        <strong>{{ scope }}</strong>
+        <span>{{ pending ? '正在核对投递结果…' : '暂时无法读取统计，可切换通道或刷新数据。' }}</span>
+      </div>
+      <section v-else class="summary board" aria-label="送达概览" aria-live="polite">
         <div class="section-title">
           <h2>送达概览</h2>
           <span>{{ scope }} · <b data-metric="tasks">{{ total.tasks }}</b> 个首发任务</span>
@@ -208,9 +213,9 @@ const emptyTitle = computed(() => {
             <ChannelIcon :channel="item.channel"/>
             <span class="channel-summary" :id="'delivery-' + item.channel">
               <strong>{{ channels[item.channel].name }}</strong>
-              <span>{{ item.attempted }} 人次</span>
-              <b>{{ rate(item.delivered + item.recovered, item.attempted) }}</b>
-              <span class="track" aria-hidden="true">
+              <span v-if="hasReport">{{ item.attempted }} 人次</span>
+              <b v-if="hasReport">{{ rate(item.delivered + item.recovered, item.attempted) }}</b>
+              <span v-if="hasReport" class="track" aria-hidden="true">
                 <i class="delivered" :style="{ width: share(item.delivered, item.attempted) }"></i>
                 <i class="recovered" :style="{ width: share(item.recovered, item.attempted) }"></i>
                 <i class="remaining" :style="{ width: share(item.remaining, item.attempted) }"></i>
@@ -221,6 +226,7 @@ const emptyTitle = computed(() => {
       </section>
     </div>
 
+    <template v-if="hasReport">
     <section class="retry-overview board" aria-label="已完成重试">
       <div class="retry-title">
         <RotateCcw :size="18" aria-hidden="true"/>
@@ -342,6 +348,7 @@ const emptyTitle = computed(() => {
       </template>
       <p v-else class="expired-empty">暂无过期任务</p>
     </section>
+    </template>
   </div>
 </template>
 

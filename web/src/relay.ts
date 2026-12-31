@@ -135,8 +135,11 @@ export async function request<T>(path: string, write?: WriteRequest): Promise<T>
 }
 
 type JsonResponse<T> = { data: T, headers: Headers }
-export async function fetchJson<T>(path: string, write?: WriteRequest, summary = false): Promise<JsonResponse<T>> {
+export async function fetchJson<T>(path: string, write?: WriteRequest, summary = false, signal?: AbortSignal): Promise<JsonResponse<T>> {
   const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (signal?.aborted) cancel()
+  else signal?.addEventListener('abort', cancel, { once: true })
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
     const response = await fetch('/api/' + path, {
@@ -162,6 +165,7 @@ export async function fetchJson<T>(path: string, write?: WriteRequest, summary =
     if (err instanceof ApiError) throw err
     throw new ApiError(controller.signal.aborted ? '请求超时，请刷新核对任务状态。' : '无法连接本地服务，请检查服务状态后重试。', 0)
   } finally {
+    signal?.removeEventListener('abort', cancel)
     clearTimeout(timer)
   }
 }

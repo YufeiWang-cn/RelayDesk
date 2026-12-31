@@ -1,6 +1,8 @@
 package io.relaydesk.domain;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +82,26 @@ public record Task(
         }
     }
 
+    // A legacy CREATE can omit the actor while later owner-only events still identify them.
+    boolean participatedAsOwner(Actor actor) {
+        return events.stream().anyMatch(event -> event.actor() == actor && switch (event.action()) {
+            case CREATE, EDIT, SUBMIT, SCHEDULE, UNSCHEDULE, RELEASE -> true;
+            default -> false;
+        });
+    }
+
+    /** Only the last active plan matters. Older schedules may have free-text notes. */
+    public boolean hasConsistentScheduleTime() {
+        if (status != Status.SCHEDULED) return true;
+        Event plan = events.get(events.size() - 1);
+        if (plan.action() != Action.SCHEDULE) return false;
+        try {
+            return scheduledAt.equals(OffsetDateTime.parse(plan.note()).toInstant());
+        } catch (DateTimeParseException legacyNote) {
+            return true;
+        }
+    }
+
     /** Check actionable history in append order. Missing actors in old events convey no identity. */
     public boolean hasValidApprovalHistory() {
         Event creation = events.get(0);
@@ -94,8 +116,8 @@ public record Task(
             Actor actor = event.actor();
             if (actor != Actor.LEGACY) {
                 boolean validActor = switch (event.action()) {
-                    case APPROVE -> actor != author && (actor == Actor.REVIEWER || actor == Actor.ADMIN);
-                    case CONFIRM -> actor != author && actor != first && (actor == Actor.VERIFIER || actor == Actor.ADMIN);
+                    case APPROVE -> !participatedAsOwner(actor) && (actor == Actor.REVIEWER || actor == Actor.ADMIN);
+                    case CONFIRM -> !participatedAsOwner(actor) && actor != first && (actor == Actor.VERIFIER || actor == Actor.ADMIN);
                     case HOLD -> actor == Actor.SYSTEM;
                     default -> (actor == Actor.AUTHOR || actor == Actor.ADMIN) && (actor == author || author == Actor.LEGACY);
                 };
@@ -342,6 +364,7 @@ public record Task(
     }
 
     public Task processDue(Instant now) {
+        if (!hasConsistentScheduleTime()) throw new IllegalStateException("排期时间与操作记录不符，已暂停处理");
         Instant next = nextCheckAt();
         if (next == null || now.isBefore(next)) {
             throw new IllegalStateException("任务尚未到达处理时间");

@@ -1,5 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
-import { actorHeaders } from './actors'
+import { actorHeaders, createDraft } from './actors'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 async function openForm(page: Page) {
@@ -8,6 +9,147 @@ async function openForm(page: Page) {
   await button(page, '常用分组').click()
   await expect(page.locator('#group-name')).toBeEnabled()
 }
+
+test('adding zero members preserves a lost create and retries with the same ordered unique request', async ({ page, request }) => {
+  const saved = await request.post('/api/groups', {
+    headers: actorHeaders('AUTHOR'), data: { name: '重复成员核对', recipients: ['demo-001'] },
+  })
+  expect(saved.status()).toBe(201)
+  await openForm(page)
+  await page.locator('#group-select').selectOption((await saved.json()).id)
+  await page.locator('#template').selectOption('arrival')
+  const title = '合并后核对 ' + randomUUID()
+  await page.locator('#title').fill(title)
+  const recipients = page.locator('#recipients')
+  const create = button(page, '创建草稿')
+  await recipients.fill(Array(101).fill('demo-001').join(', '))
+  await expect(create).toBeDisabled()
+  await button(page, '加入名单').click()
+  await expect(page.locator('#group-tools')).toContainText('最多可输入 100 项')
+  await expect(create).toBeDisabled()
+  const raw = 'demo-020, demo-001, demo-020'
+  await recipients.fill(raw)
+  const writes: string[] = []
+  await page.route('**/api/tasks', async route => {
+    const req = route.request()
+    if (req.method() !== 'POST') return route.continue()
+    expect(req.postDataJSON().recipients).toEqual(['demo-020', 'demo-001'])
+    writes.push(req.headers()['idempotency-key'])
+    const response = await route.fetch()
+    if (writes.length === 1) {
+      expect(response.status()).toBe(201)
+      return route.abort('failed')
+    }
+    expect(response.status()).toBe(200)
+    await route.fulfill({ response })
+  })
+  await create.click()
+  const check = button(page, '核对旧请求')
+  await expect(check).toBeEnabled()
+  await button(page, '加入名单').click()
+  await expect(page.locator('#group-tools')).toContainText('新增 0 位')
+  await expect(recipients).toHaveValue(raw)
+  await expect(page.getByRole('alert')).toContainText('创建结果未确认')
+  await expect(check).toBeEnabled()
+  // The equivalent input still recovers this create even after a manual edit and reload.
+  await page.reload()
+  await button(page, '新建任务').click()
+  await page.locator('#title').fill(title)
+  await page.locator('#template').selectOption('arrival')
+  await recipients.fill('demo-020, demo-001')
+  await expect(check).toBeEnabled()
+  await create.click()
+  await expect(page.getByRole('dialog', { name: '任务详情' })).toBeVisible()
+  expect(writes).toEqual([writes[0], writes[0]])
+  const all = await (await request.get('/api/tasks')).json()
+  expect(all.filter((t: { title: string }) => t.title === title)).toHaveLength(1)
+})
+
+test('a pre-upgrade duplicate request is replayed with the unmodified body', async ({ page, request }) => {
+  const data = { title: '旧版重复项 ' + randomUUID(), templateId: 'arrival', recipients: ['demo-001', 'demo-001'] }
+  const key = randomUUID()
+  const original = await createDraft(request, key, data)
+  const slot = 'relaydesk.pending-create.v1.' + createHash('sha256').update(JSON.stringify(data)).digest('hex')
+  await page.goto('/')
+  await page.evaluate(({ slot, key }) => sessionStorage.setItem(slot, key), { slot, key })
+  await page.reload()
+  await button(page, '新建任务').click()
+  await page.locator('#title').fill(data.title)
+  await page.locator('#template').selectOption(data.templateId)
+  await page.locator('#recipients').fill(data.recipients.join(', '))
+  const replay = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/tasks'))
+  await button(page, '核对旧请求').click()
+  expect((await replay).postDataJSON()).toEqual(data)
+  expect((await replay).headers()['idempotency-key']).toBe(key)
+  await expect(page.locator('.detail .task-id')).toHaveText(original.id)
+  expect(await page.evaluate(slot => sessionStorage.getItem(slot), slot)).toBeNull()
+})
+
+test('lost group writes are followed by reads only, even when verification needs a retry', async ({ page }) => {
+  await openForm(page)
+  const recipients = page.locator('#recipients')
+  const panel = page.locator('#group-tools')
+  const name = '分组断网核对'
+  await recipients.fill('demo-001')
+  await page.locator('#group-name').fill(name)
+  const calls: string[] = []
+  let failRead = false
+  await page.route('**/api/groups**', async route => {
+    const method = route.request().method()
+    calls.push(method)
+    if (method === 'GET') return failRead ? route.abort('failed') : route.continue()
+    const response = await route.fetch()
+    expect(response.ok()).toBeTruthy()
+    return route.abort('failed')
+  })
+  await button(page, '保存分组').click()
+  await expect(panel).toContainText('已核对「' + name + '」')
+  await expect(panel.locator('.members')).toHaveText('demo-001')
+  await recipients.fill('demo-008')
+  await button(page, '更新分组').click()
+  await button(page, '确认更新').click()
+  await expect(panel.locator('.members')).toHaveText('demo-008')
+  await expect(panel).toContainText('已核对「' + name + '」')
+  await expect(recipients).toHaveValue('demo-008')
+  failRead = true
+  await button(page, '删除分组').click()
+  await button(page, '确认删除').click()
+  await expect(panel.getByRole('alert')).toContainText('待核对')
+  await expect(button(page, '更新分组')).toHaveCount(0)
+  failRead = false
+  await button(page, '重新加载').click()
+  await expect(panel).toContainText('「' + name + '」已删除')
+  await expect(panel.locator('.members')).toHaveCount(0)
+  await expect(recipients).toHaveValue('demo-008')
+  expect(calls).toEqual(['POST', 'GET', 'PUT', 'GET', 'DELETE', 'GET', 'GET'])
+})
+
+test('an unchanged read after an uncertain group update keeps writes paused until checked', async ({ page, request }) => {
+  const saved = await request.post('/api/groups', {
+    headers: actorHeaders('AUTHOR'), data: { name: '未提交的更新', recipients: ['demo-011'] },
+  })
+  const group = await saved.json()
+  await openForm(page)
+  await page.locator('#group-select').selectOption(group.id)
+  await page.locator('#recipients').fill('demo-022')
+  let writes = 0
+  await page.route('**/api/groups/' + group.id, route => {
+    writes++
+    return route.abort('failed')
+  })
+  await button(page, '更新分组').click()
+  await button(page, '确认更新').click()
+  const panel = page.locator('#group-tools')
+  await expect(panel.getByRole('alert')).toContainText('待核对')
+  await expect(button(page, '更新分组')).toBeDisabled()
+  await expect(button(page, '加入名单')).toBeDisabled()
+  await button(page, '重试核对').click()
+  await expect(panel.locator('.members')).toHaveText('demo-011')
+  await button(page, '按当前结果继续').click()
+  await expect(button(page, '更新分组')).toBeEnabled()
+  await expect(page.locator('#recipients')).toHaveValue('demo-022')
+  expect(writes).toBe(1)
+})
 
 test('mobile · reuse a saved group, review changes and keep the task snapshot independent', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 })

@@ -13,7 +13,7 @@ import DeliveryInsights from './DeliveryInsights.vue'
 import SchedulerHealth from './SchedulerHealth.vue'
 import IsolationNotice from './IsolationNotice.vue'
 import { useTaskUpdates } from './taskUpdates'
-import { useUnverified } from './unverified'
+import { findApplication, useUnverified } from './unverified'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
@@ -105,8 +105,32 @@ watch(numPages, n => { if (!overview.value) currentPage.value = Math.min(current
 const listRequest = computed(() => listPath(currentPage.value, channel.value, stage.value, query.value))
 const shownPath = ref('')
 const changingFilter = computed(() => !!overview.value && listRequest.value !== shownPath.value)
-watch([listRequest, page], ([path, current]) => {
-  if (current === 'tasks' && !modal.value && overview.value && (path !== shownPath.value || loading.value)) load(undefined, true)
+const searchTimer = ref<number>()
+const listPending = computed(() => loading.value || searchTimer.value !== undefined)
+let listingRequest: AbortController | undefined
+function cancelSearch() {
+  window.clearTimeout(searchTimer.value)
+  searchTimer.value = undefined
+}
+watch([listRequest, page, query, channel, stage], ([path, current, keyword, ch, state], [, previous, prior, oldCh, oldState]) => {
+  cancelSearch()
+  if (!overview.value || modal.value) return
+  if (listingRequest) {
+    ++reloadId
+    listingRequest.abort()
+    listingRequest = undefined
+    loading.value = false
+  }
+  if (current !== 'tasks' || path === shownPath.value) return
+  // v-model commits IME input only when composition ends. Paste, clear, page and filter changes
+  // can be served immediately, while individual keystrokes share a trailing request.
+  if (current === previous && ch === oldCh && state === oldState && keyword.trim() &&
+      keyword !== prior && Math.abs(keyword.length - prior.length) <= 1) {
+    searchTimer.value = window.setTimeout(() => {
+      searchTimer.value = undefined
+      if (!modal.value && page.value === 'tasks') load(undefined, true)
+    }, 200)
+  } else load(undefined, true)
 })
 watch(modal, (active, previous) => {
   if (!active && previous && overview.value && (listDirty.value || listRequest.value !== shownPath.value)) load(undefined, true)
@@ -126,14 +150,20 @@ function currentVersion(id: string) {
   const row = overview.value?.rows.find(t => t.id === id)
   return task && (!row || task.version >= row.version) ? task : row
 }
-const updates = useTaskUpdates(currentVersion, checkDueTasks)
+let lastReportToken: string | null = null
+const updates = useTaskUpdates(currentVersion, checkDueTasks, () => overview.value?.token, token => {
+  if (page.value === 'insights' && token !== lastReportToken) {
+    lastReportToken = token
+    localReportRevision.value++
+  }
+})
 
 // A pending entry is unique to one task and its pre-write version. Page changes
 // can raise the required version, but cannot supersede the pending write itself.
 const verifications = new WeakMap<object, { minimum: number }>()
 async function verifyRow(row: Pick<Task, 'id' | 'version'>) {
   const prior = unverified.value.get(row.id)
-  if (!prior || row.version <= prior.version) return
+  if (!prior || prior.application || row.version <= prior.version) return
   const running = verifications.get(prior)
   if (running) {
     running.minimum = Math.max(running.minimum, row.version)
@@ -163,7 +193,32 @@ async function verifyRow(row: Pick<Task, 'id' | 'version'>) {
   } finally { verifications.delete(prior) }
 }
 
+// A derived write leaves its parent at the original version. Only its linked
+// generation can establish success, including after reload or another tab's edit.
+function checkApplications(family: Task[]) {
+  for (const [id, prior] of unverified.value) {
+    if (!prior.application) continue
+    const saved = findApplication(id, prior.application, family)
+    if (saved) {
+      updates.publish(saved)
+      verified(id)
+    }
+  }
+}
+function checkedApplication(id: string, family: Task[]) {
+  if (detail.value?.id !== id || !unverified.value.get(id)?.application) return
+  tasks.value = family
+  family.forEach(updates.acknowledge)
+  checkApplications(family)
+  verified(id)
+  listDirty.value = true
+}
+
 async function load(edit?: Task, background = false) {
+  cancelSearch()
+  listingRequest?.abort()
+  const controller = new AbortController()
+  listingRequest = controller
   if (edit) markUnverified(edit)
   const id = ++reloadId
   const path = listRequest.value
@@ -171,7 +226,7 @@ async function load(edit?: Task, background = false) {
   error.value = ''
   try {
     const [listing, tm] = await Promise.all([
-      readWorkbench(path, () => id === reloadId && loading.value),
+      readWorkbench(path, () => id === reloadId && loading.value, controller.signal),
       background ? templates.value : request<Template[]>('templates'),
     ])
     if (id !== reloadId || !listing) return
@@ -188,7 +243,9 @@ async function load(edit?: Task, background = false) {
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
     }
+    checkApplications(ts)
     for (const [key, prior] of unverified.value) {
+      if (prior.application) continue
       const fresh = ts.find(t => t.id === key)
       if (fresh && fresh.version > prior.version) {
         updates.publish(fresh)
@@ -221,6 +278,7 @@ async function load(edit?: Task, background = false) {
   } catch (e) {
     if (id === reloadId) error.value = (e as Error).message
   } finally {
+    if (listingRequest === controller) listingRequest = undefined
     if (id === reloadId) loading.value = false
   }
 }
@@ -239,7 +297,7 @@ async function openTask(id: string) {
   failedLink.value = undefined
   if (overview.value) {
     const pending = unverified.value.get(id)
-    if (pending?.snapshot) {
+    if (pending?.snapshot && !pending.application) {
       if (!tasks.value.some(t => t.id === id)) tasks.value = [pending.snapshot]
     } else {
       const known = overview.value.rows.find(row => row.id === id)
@@ -250,7 +308,8 @@ async function openTask(id: string) {
         loading.value = false
         tasks.value = family
         family.forEach(updates.acknowledge)
-        if (pending && family.some(t => t.id === id && t.version > pending.version)) verified(id)
+        checkApplications(family)
+        if (pending && !pending.application && family.some(t => t.id === id && t.version > pending.version)) verified(id)
         if (known && known.version !== family[0]?.version) listDirty.value = true
       } catch (e) {
         if (ticket !== opening) return
@@ -329,13 +388,13 @@ watch(() => [modal.value, detailPanel.value?.hasPendingAction, loading.value], (
   if (updates.pending.size) checkDueTasks()
 }, { flush: 'post' })
 async function checkDueTasks() {
-  if (polling || loading.value || document.hidden) return
+  if (polling || listPending.value || document.hidden) return
   if (overview.value && !modal.value && page.value !== 'templates') {
     polling = true
     const id = reloadId
     try {
       const { token } = await request<{ token: string }>('task-changes')
-      if (id === reloadId && !modal.value && token !== overview.value?.token) await load(undefined, true)
+      if (id === reloadId && !listPending.value && !modal.value && token !== overview.value?.token) await load(undefined, true)
     } catch {
       // Keep the last complete page on a temporary outage. The next interval will retry.
     } finally { polling = false }
@@ -350,6 +409,7 @@ async function checkDueTasks() {
       if (generation !== reloadId || detail.value !== current || !canCheck(current)) return
       const refreshed = family.find(t => t.id === current.id)!
       tasks.value = family.map(t => t === refreshed && t.version === current.version ? current : t)
+      checkApplications(family)
       if (refreshed.version > current.version) verified(current.id)
       family.forEach(updates.acknowledge)
       listDirty.value = true
@@ -392,6 +452,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ++reloadId
   ++opening
+  cancelSearch()
+  listingRequest?.abort()
   window.clearInterval(pollTimer)
   document.removeEventListener('visibilitychange', checkDueTasks)
 })
@@ -471,6 +533,7 @@ onBeforeUnmount(() => {
 
         <template v-if="page === 'insights'">
           <DeliveryInsights v-if="ready" :tasks="tasks" :remote="!!overview" :revision="reportRevision"
+            @reported="lastReportToken = $event"
             :local-revision="localReportRevision"
             :report-token="overview?.reportToken" :pending-deliveries="pendingDeliveries"
             :isolated="isolation.count" :verifying="!!overview?.pending" @open="openTask"/>
@@ -497,8 +560,8 @@ onBeforeUnmount(() => {
             </div>
           </header>
           <div class="empty" v-if="!ready || (page === 'tasks' && changingFilter) || !(page === 'tasks' ? rows : filteredTemplates).length">
-            <RefreshCw class="spin" v-if="loading"/><Inbox v-else/>
-            <strong>{{ loading ? '正在加载' : !ready || (page === 'tasks' && changingFilter) ? '数据暂不可用' : hasFilters ? '没有符合条件的结果' : page === 'tasks' ? '暂无群发任务' : '暂无可用模板' }}</strong>
+            <RefreshCw class="spin" v-if="listPending"/><Inbox v-else/>
+            <strong>{{ listPending ? '正在加载' : !ready || (page === 'tasks' && changingFilter) ? '数据暂不可用' : hasFilters ? '没有符合条件的结果' : page === 'tasks' ? '暂无群发任务' : '暂无可用模板' }}</strong>
             <button v-if="ready && hasFilters" class="text-btn" @click="navigate(page)">清空筛选</button>
             <button v-else-if="ready && page === 'tasks' && templates.length && canCreate(actor)" class="text-btn" @click="newTask()">创建第一条任务</button>
           </div>
@@ -564,6 +627,7 @@ onBeforeUnmount(() => {
       :link-error="failedLink?.message" @retry-link="failedLink && openTask(failedLink.id)"
       :previous-version="previousVersion" :revision-task="revisionTask" :attempts="attempts"
       :unverified="unverified.has(detail.id)" :pending-since="unverified.get(detail.id)?.since"
+      :pending-application="unverified.get(detail.id)?.application" @checked-application="checkedApplication"
       :storage-unavailable="storageUnavailable" @writing="trackWrite" @uncertain="markUnverified"
       @close="modal = null" @edit="modal = 'edit'" @changed="save" @conflict="load" @open="openTask"
       @created="(task, family) => save(task, true, family)"/>

@@ -24,8 +24,8 @@ export function asSummary(task: Task): TaskSummary {
   return { id, version, title, channel, status, createdAt, scheduledAt, sourceTaskId, revisionOf, recipientCount: task.receipts.length }
 }
 
-export async function readWorkbench(path: string, current: () => boolean) {
-  const { data, headers } = await fetchJson<Overview | Task[]>(path, undefined, true)
+export async function readWorkbench(path: string, current: () => boolean, signal?: AbortSignal) {
+  const { data, headers } = await fetchJson<Overview | Task[]>(path, undefined, true, signal)
   if (Array.isArray(data)) {
     const legacy = await readTasks(current, { data, headers })
     return legacy && { ...legacy, overview: undefined }
@@ -49,9 +49,16 @@ export async function readWorkbench(path: string, current: () => boolean) {
 }
 
 export async function readFamily(id: string, minimumVersion = 1) {
-  const tasks = await request<Task[]>('tasks/' + encodeURIComponent(id) + '/family')
+  const { data: tasks, headers } = await fetchJson<Task[]>('tasks/' + encodeURIComponent(id) + '/family')
   if (!Array.isArray(tasks) || !tasks.every(t => validSnapshot(t)) ||
     new Set(tasks.map(t => t.id)).size !== tasks.length ||
     !tasks.some(t => t.id === id && t.version >= minimumVersion)) throw new Error('任务详情不完整，请刷新后重试。')
-  return tasks
+  return { tasks, listToken: headers.get('X-Relay-List-Token'), reportToken: headers.get('X-Relay-Report-Token') }
+}
+
+export async function matchesFamily(id: string, members: Map<string, Task>) {
+  const versions = await request<Pick<Task, 'id' | 'version'>[]>('tasks/' + encodeURIComponent(id) + '/family-versions')
+  return Array.isArray(versions) && versions.length === members.size &&
+    new Set(versions.map(row => row.id)).size === members.size &&
+    versions.every(row => members.has(row.id) && members.get(row.id)!.version === row.version)
 }
