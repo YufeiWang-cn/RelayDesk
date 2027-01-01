@@ -1,11 +1,17 @@
-[![RelayDesk · 多渠道消息投递沙箱](docs/images/relaydesk.svg)](docs/images/relaydesk.svg)
+<div align="center">
+
+**简体中文** · [English](README.en.md) ｜ **[快速启动](#快速启动)** · [使&NoBreak;用&NoBreak;指&NoBreak;南](docs/guide.md) · [界&NoBreak;面&NoBreak;展&NoBreak;示](#界面展示) · [问&NoBreak;题&NoBreak;反&NoBreak;馈](https://github.com/YufeiWang-cn/RelayDesk/issues)
+
+</div>
+
+[![RelayDesk 多渠道群发演练，展示 Windows、macOS 和 Linux 支持，以及内置任务控制台和投递统计](docs/images/hero.png)](docs/images/hero.png)
 
 <div align="center">
 
 [![Verify](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml/badge.svg)](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml)
 **Java 17** · **Spring Boot** · **Vue 3** · **TypeScript** · **H2**
 
-**简体中文** · [English](README.en.md) · [快速启动](#快速启动) · [五人演练](#演练一次群发) · [业务流程](#业务流程) · [投递分析](#投递分析) · [系统架构](#系统架构) · [测试与开发](#测试与开发)
+[五人演练](#演练一次群发) · [业务流程](#业务流程) · [投递分析](#投递分析) · [系统架构](#系统架构) · [测试与开发](#测试与开发) · [跨平台启动](docs/launch.md) · [API 示例](docs/api.md)
 
 </div>
 
@@ -14,6 +20,8 @@
 RelayDesk 让你在一台电脑上走完短信、邮件和 RCS 富媒体消息的群发流程。从选择模板、准备名单，到两级审核、定时投递、导出回执，每一步都能在浏览器中操作。
 
 **工作台支持简体中文和 English。** 在右上角选择语言，当前语言会高亮。窄屏上「简体中文」会缩写为「中文」。编辑或审批时也能在弹窗顶部切换，已填内容会保留。浏览器允许本地存储时，下次访问同一地址会沿用你的选择。
+
+## 界面展示
 
 [![群发任务控制台，8 个示例任务中有 2 个待审核、1 个待发送、3 个已完成](docs/images/console.png)](docs/images/console.png)
 
@@ -95,6 +103,8 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 在重试任务中筛选「已送达」并导出 CSV，再点「查看原任务」，确认首发的失败回执仍在。两份文件里的 `demo-010` 分别记录了失败和恢复送达。在「投递分析」查看重试恢复人数的变化。打开两份任务的「操作记录」，可以分别核对创建人、初审员、复核员和发送时间。[查看这个场景的端到端测试](web/e2e/walkthrough.spec.ts)
 
 ### 比较三种通道
+
+[![RelayDesk · 多渠道消息投递沙箱](docs/images/relaydesk.svg)](docs/images/relaydesk.svg)
 
 用 `demo-991, demo-992, demo-993` 分别创建短信、邮件和 RCS 任务。在「收件人与回执」查看失败原因，再申请一次重试。临时失败会恢复，持续失败仍保留失败原因。其他编号沿用原有规则。
 

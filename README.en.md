@@ -1,21 +1,27 @@
-[![RelayDesk local messaging sandbox for SMS, email and RCS](docs/images/relaydesk-en.svg)](docs/images/relaydesk-en.svg)
+<div align="center">
+
+[简体中文](README.md) · **English** ｜ **[Quick start](#start)** · [User&nbsp;guide](docs/guide.en.md) · [Preview](#preview) · [Feedback](https://github.com/YufeiWang-cn/RelayDesk/issues)
+
+</div>
+
+[![RelayDesk on Windows, macOS and Linux. The task console and delivery overview show a simulated campaign with sample data.](docs/images/hero-en.png)](docs/images/hero-en.png)
 
 <div align="center">
 
 [![Verify](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml/badge.svg)](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml)
 **Java 17** · **Spring Boot** · **Vue 3** · **TypeScript** · **H2**
 
-[Start](#start) · [Five-recipient walkthrough](#try-a-five-recipient-delivery) · [Task workflow](#task-workflow) · [Delivery insights](#delivery-insights) · [Architecture](#architecture) · [Build and verify](#build-and-verify)
+[Five-recipient walkthrough](#try-a-five-recipient-delivery) · [Task workflow](#task-workflow) · [Delivery insights](#delivery-insights) · [Architecture](#architecture) · [Build and verify](#build-and-verify) · [Platform setup](docs/launch.en.md) · [API examples](docs/api.en.md)
 
 </div>
 
 # RelayDesk · Local messaging sandbox
 
-[简体中文](README.md) · **English** · [Platform setup](docs/launch.en.md) · [User guide](docs/guide.en.md) · [API examples](docs/api.en.md)
-
 RelayDesk simulates SMS, email and RCS campaigns on one computer. Choose a template, prepare a recipient list, switch roles for two reviews and simulate delivery. Inspect individual receipts, schedule a send or retry failed recipients. No real messages are sent. You can export receipts as CSV files.
 
 **Switch between English and Simplified Chinese (简体中文)** in the upper-right corner of the console. The current language is highlighted. On narrow screens the Chinese label shortens to **中文**. You can also switch in a dialog without losing your edits. If local storage is available, your browser remembers your choice the next time you visit the same address.
+
+## Preview
 
 [![Task dashboard with eight sample tasks, two in review, one ready to send and three completed](docs/images/console-en.png)](docs/images/console-en.png)
 
@@ -97,6 +103,8 @@ Filter receipts by **Failed** and choose **Export CSV** to save the original fai
 Filter the retry receipts by **Delivered** and export the CSV. Choose **View original** to confirm that the original failure is still on file. Compare the two rows for `demo-010` to see the failure and the successful retry. Check **Delivery insights** for the recovery. Open **Activity** on both tasks to compare the author, reviewer, verifier and delivery time. [View the walkthrough test](web/e2e/walkthrough.spec.ts)
 
 ### Compare the three channels
+
+[![RelayDesk local messaging sandbox for SMS, email and RCS](docs/images/relaydesk-en.svg)](docs/images/relaydesk-en.svg)
 
 Create one SMS task, one email task and one RCS task, each with `demo-991, demo-992, demo-993`. Check the failure reasons in **Recipients & receipts**, then request a retry for each task. A temporary failure recovers on retry. A persistent failure keeps its reason. The usual simulation rules apply to other IDs.
 
