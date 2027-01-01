@@ -30,6 +30,8 @@ npm -v
 
 在 Linux 上依次运行 `uname -m`、`node -p "process.arch"` 和 `mvn -v`。x64 对应 `x86_64`、`x64`、`amd64`，ARM64 对应 `aarch64`、`arm64`、`aarch64`。最后一项请查看 Maven 使用的 Java 架构。参见[启动验证](verification.md)。
 
+在默认使用 `C` 或 `POSIX` 的精简 Linux 环境中，`start.sh` 会为本次启动启用 `C.UTF-8`，让 Java 和 Maven 正确识别中文路径。该设置只影响脚本及其子进程。
+
 ## 启动和停止
 
 | 平台 | 在项目根目录操作 | 指定英文的终端命令 |

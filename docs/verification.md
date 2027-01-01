@@ -43,7 +43,7 @@ npm --prefix web run test:e2e -- language.spec.ts templateCatalog.spec.ts
 
 **Linux 启动检查**　对照同一提交的 `unix-launcher` 和 `debian-launcher` 日志，确认两组任务都覆盖 `ubuntu-24.04`（x64）与 `ubuntu-24.04-arm`（ARM64）。Debian 12 使用原生架构的 `node:22-bookworm` 容器，与 Ubuntu 主机共享内核。验证范围包括发行版工具链和运行环境，未覆盖独立 Debian 内核及桌面交互。
 
-1. 核对运行器、内核、Node.js 和 Java 架构一致。分别用两种语言验证启动提示，在包含空格和中文的目录执行 `start.sh --build-only --lang=en`。
+1. 核对运行器、内核、Node.js 和 Java 架构一致。分别用两种语言验证启动提示，在包含空格和中文的目录执行 `start.sh --build-only --lang=en`。Debian 的上级进程专门设为 `LC_ALL=C`，以验证 UTF-8 回退。
 2. 用 `start.sh --lang=en` 启动，核对 `/api/readiness` 返回 `application=RelayDesk` 和 `ready=true`，检查首页包含 RelayDesk 和 `id="app"`，浏览器目标地址带有 `?lang=en`。
 3. 新建分组后停服，再以 `--no-browser --lang=zh` 启动。再次核对就绪状态，确认分组可读取、未打开新页面、构建标记未变化。
 

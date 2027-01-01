@@ -19,7 +19,9 @@ test('Maven guard verifies source names and content even with preserved file tim
   writeFileSync(rules, '[]')
   const templates = join(resources, 'template-catalog.json')
   writeFileSync(templates, '[]')
-  const build = (...args: string[]) => execFileSync(process.execPath, [resolve('node_modules/vite/bin/vite.js'), 'build', root, ...args])
+  // Match npm run build: a positional root would override Vite's resolved path across drive junctions.
+  const build = (...args: string[]) => execFileSync(process.execPath,
+    [resolve('node_modules/vite/bin/vite.js'), 'build', ...args], { cwd: root })
   build()
   execFileSync('javac', ['-d', root, resolve('../server/build-support/CheckWeb.java')])
   function check(reason?: string) {

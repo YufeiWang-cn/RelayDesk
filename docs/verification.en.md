@@ -45,7 +45,7 @@ From outside the project directory, invoke [start.cmd](../start.cmd) on Windows,
 
 **Linux launch checks.** Compare the `unix-launcher` and `debian-launcher` logs for the same commit. Both should cover `ubuntu-24.04` (x64) and `ubuntu-24.04-arm` (ARM64). Debian 12 uses a native `node:22-bookworm` container sharing the Ubuntu host kernel. This exercises the distribution’s tools and runtime. A standalone Debian kernel and desktop interaction remain outside this check.
 
-1. Check that the runner, kernel, Node.js and Java architectures agree. Test the launcher prompts in both languages and run `start.sh --build-only --lang=en` in a directory with spaces and Chinese characters.
+1. Check that the runner, kernel, Node.js and Java architectures agree. Test the launcher prompts in both languages and run `start.sh --build-only --lang=en` in a directory with spaces and Chinese characters. The Debian parent process explicitly uses `LC_ALL=C` to exercise the UTF-8 fallback.
 2. Start with `start.sh --lang=en`. Verify that `/api/readiness` returns `application=RelayDesk` and `ready=true`, the home page includes RelayDesk and `id="app"`, and the browser URL includes `?lang=en`.
 3. Create a group, stop the service and restart with `--no-browser --lang=zh`. Check readiness again. The saved group should still be available, with no new browser launch and no change to the build marker.
 

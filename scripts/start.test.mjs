@@ -33,6 +33,8 @@ test('check the Vite and Spring Boot version boundaries, including the JVM used 
   assert.equal(supported('javac', 'javac 21.0.1'), true)
   assert.equal(supported('mvn', 'Apache Maven 3.6.2\nJava version: 17'), false)
   assert.equal(supported('mvn', 'Apache Maven 3.9.9\nJava version: 11.0.22'), false)
+  assert.equal(supported('mvn', 'Apache Maven 3.8.7'), false)
+  assert.equal(supported('mvn', 'Apache Maven 3.8.7\nJava version: 17.0.21, vendor: Debian'), true)
   assert.equal(supported('mvn', 'Apache Maven 3.6.3\nJava version: 17.0.13'), true)
   assert.equal(supported('npm', '6.14.18'), false)
   assert.equal(supported('npm', '10.9.0'), true)

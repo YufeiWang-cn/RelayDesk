@@ -116,7 +116,8 @@ export function supported(tool, output) {
   if (tool === 'javac') return Number(output.match(/javac (\d+)/)?.[1]) >= 17
   if (tool !== 'mvn') return false
   const version = output.match(/Apache Maven (\d+)\.(\d+)\.(\d+)/)
-  if (!version || Number(output.match(/Java version:\s*(\d+)/i)?.[1]) < 17) return false
+  const java = output.match(/Java version:\s*(\d+)/i)
+  if (!version || !java || Number(java[1]) < 17) return false
   const [, major, minor, patch] = version.map(Number)
   return major > 3 || major === 3 && (minor > 6 || minor === 6 && patch >= 3)
 }

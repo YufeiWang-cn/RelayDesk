@@ -30,6 +30,8 @@ The following limits apply to [official Node.js 22 binaries](https://github.com/
 
 On Linux, run `uname -m`, `node -p "process.arch"` and `mvn -v`. Expect `x86_64`, `x64`, `amd64` on x64 and `aarch64`, `arm64`, `aarch64` on ARM64. For the last value, check the Java architecture reported by Maven. See the [launch checks](verification.en.md).
 
+On minimal Linux systems using the `C` or `POSIX` locale, `start.sh` selects `C.UTF-8` so Java and Maven can read paths containing Chinese characters. The change applies only to the launcher and its child processes.
+
 ## Start and stop
 
 | Platform | From the project root | Start in English |
