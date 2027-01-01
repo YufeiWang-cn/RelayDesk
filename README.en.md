@@ -11,7 +11,7 @@
 
 # RelayDesk · Local messaging sandbox
 
-[简体中文](README.md) · **English** · [Platform setup](docs/launch.en.md) · [User guide](docs/guide.en.md) · [API examples in Chinese](docs/api.md)
+[简体中文](README.md) · **English** · [Platform setup](docs/launch.en.md) · [User guide](docs/guide.en.md) · [API examples](docs/api.en.md)
 
 RelayDesk simulates SMS, email and RCS campaigns on one computer. Choose a template, prepare a recipient list, switch roles for two reviews and simulate delivery. Inspect individual receipts, schedule a send or retry failed recipients. No real messages are sent. You can export receipts as CSV files.
 
@@ -26,8 +26,8 @@ RelayDesk simulates SMS, email and RCS campaigns on one computer. Choose a templ
 | What would you like to do? | Where to look |
 | --- | --- |
 | Handle a rejection, a missed schedule or an interrupted request | [User guide](docs/guide.en.md) |
-| Use curl to create, approve and query tasks | [API reference in Chinese](docs/api.md) |
-| Test concurrent edits, request replay, recovery and report totals | [Regression testing guide in Chinese](docs/verification.md) |
+| Use curl to create, approve and query tasks | [API reference](docs/api.en.md) |
+| Test concurrent edits, request replay, recovery and report totals | [Regression testing guide](docs/verification.en.md) |
 
 ## Start
 
@@ -116,18 +116,18 @@ Authors cannot approve their own tasks. Each review requires a different role. A
 
 | Try a sample task | Action | What to check |
 | --- | --- | --- |
-| `RD-1002` Experience day survey | [Revise the rejected task and add the missing survey deadline](docs/guide.en.md#edit-or-revise-a-draft) | The original keeps its V1 message. The revision uses V2 with the date. |
+| `RD-1002` Experience day survey | [Revise the rejected task and add the missing survey deadline](docs/guide.en.md#revisions-and-template-dates) | The original keeps its V1 message. The revision uses V2 with the date. |
 | `RD-1004` Weekly highlights · Reading list | [Schedule delivery for about 30 seconds from now](docs/guide.en.md#schedule-or-release-a-task) | **Activity** records scheduling and delivery separately and identifies the system as the sender. |
 | `RD-1006` Pickup point notification | [Filter failed receipts and export them](docs/guide.en.md#check-results-and-export-csv) | The CSV contains eight failures. Blocked entries stay separate. |
 | `RD-1008` Weekend photo exhibition · First session | [Review the same task in two tabs](#review-in-two-tabs) | Only the first decision matching the current version takes effect. |
 
 ### Review in two tabs
 
-Open `RD-1008` in two tabs while it is **Pending review**. In the second tab, choose **Admin**, select **Reject** and enter a reason without confirming. In the first tab, approve the task as **Reviewer**. The second tab keeps your comment. Confirming the rejection against the old version triggers a conflict. After refreshing, the task remains in **Final review**. [See the cross-tab tests](web/e2e/tabUpdates.spec.ts) · [Cross-tab behavior in Chinese](docs/guide.md#跨标签更新)
+Open `RD-1008` in two tabs while it is **Pending review**. In the second tab, choose **Admin**, select **Reject** and enter a reason without confirming. In the first tab, approve the task as **Reviewer**. The second tab keeps your comment. Confirming the rejection against the old version triggers a conflict. After refreshing, the task remains in **Final review**. [See the cross-tab tests](web/e2e/tabUpdates.spec.ts) · [How tabs stay in sync](docs/guide.en.md#updates-across-tabs)
 
 ### Missed schedules
 
-If the service was offline at the scheduled time, it checks the message’s expiry date first on restart, then the template’s maximum delay. Beyond the limit, a task either expires or goes **On hold**. Only its author can select **Release**. The author then needs to send or schedule it again. [Check the delay limits for all six templates](docs/guide.en.md#schedule-or-release-a-task)
+If the service was offline at the scheduled time, it checks the message’s expiry date first on restart, then the template’s maximum delay. Beyond the limit, a task either expires or goes **On hold**. Only its author can select **Release**. The author then needs to send or schedule it again. [Check the delay limits for all six templates](docs/guide.en.md#delays-and-expiry)
 
 ### Recover after an interruption
 
@@ -140,7 +140,7 @@ An interrupted request may still take effect. [Check the result](docs/guide.en.m
 | Requesting a retry or revision | Open the original and choose **Check latest request** if prompted. This reads the history without resubmitting. |
 | Changing a group | Choose **Refresh groups** and compare the members before continuing. |
 
-For [isolated records](docs/guide.en.md#recover-after-an-interruption), note the affected IDs and reasons. Stop the service and back up the current data. Check for schedules and deliveries newer than the backup before restoring it to avoid duplicate deliveries.
+For [isolated records](docs/guide.en.md#task-data-checks), note the affected IDs and reasons. Stop the service and back up the current data. Check for schedules and deliveries newer than the backup before restoring it to avoid duplicate deliveries.
 
 ## Delivery insights
 
@@ -160,9 +160,9 @@ To reproduce the expiry case, schedule the retry, stop the service before it is 
 
 Select a channel, then click a count under **Undelivered** to see the IDs. After the completed retry, only `demo-020`, `demo-040`, `demo-060` and `demo-080` remain on `RD-1006`. **Export undelivered list** saves all remaining records for the selected channel. Pending delivery checks pause exports for the affected channel and **All channels**. If an earlier retry blocked an ID, the report shows its last actual attempt.
 
-**View original** still shows all eight initial failures. For expired tasks, export **Not sent** and **Blocked** entries separately. The CSV records when the system marked the task as expired. [How the figures are calculated](docs/guide.en.md#check-results-and-export-csv) · [CSV fields in Chinese](docs/api.md#8-导出已完成或已过期任务的回执)
+**View original** still shows all eight initial failures. For expired tasks, export **Not sent** and **Blocked** entries separately. The CSV records when the system marked the task as expired. [How the figures are calculated](docs/guide.en.md#metric-definitions) · [CSV fields](docs/api.en.md#8-export-receipts-for-completed-or-expired-tasks)
 
-**A scheduled delivery is overdue. What should you check?** At the bottom of **Delivery insights**, look at [Scheduler status](docs/guide.en.md#check-results-and-export-csv). Check the number of due tasks and the longest wait. Expand **Scheduler details** to inspect the last successful scan and the counts of automatic deliveries, holds and errors. You can also call [`GET /api/scheduler`](docs/api.md#调度状态) directly.
+**A scheduled delivery is overdue. What should you check?** At the bottom of **Delivery insights**, look at [Scheduler status](docs/guide.en.md#scheduler-status). Check the number of due tasks and the longest wait. Expand **Scheduler details** to inspect the last successful scan and the counts of automatic deliveries, holds and errors. You can also call [`GET /api/scheduler`](docs/api.en.md#scheduler-status) directly.
 
 ## Architecture
 
@@ -198,11 +198,11 @@ The service listens on the local loopback address by default. All three channels
 
 The console initially requests eight summaries and the overall counts. It groups consecutive keystrokes into one search and queries immediately when you paste or clear text. The server applies search, channel and status filters before pagination. Opening task details loads the message, receipts and linked requests.
 
-While the list or report is visible with no dialog open, the browser checks a change token every 2.5 seconds and queries again when it changes. Reports refresh independently, so ordinary draft edits do not force recalculation. On startup the service rebuilds missing summaries and schedule indexes from historical snapshots in batches. It counts records awaiting verification separately from isolated records and rechecks the latter in the background, preserving the original message. Both the [console API](docs/api.md#工作台摘要与投递分析) and the original [cursor-based list API](docs/api.md#任务列表分页) remain available. The API reference is in Chinese.
+While the list or report is visible with no dialog open, the browser checks a change token every 2.5 seconds and queries again when it changes. Reports refresh independently, so ordinary draft edits do not force recalculation. On startup the service rebuilds missing summaries and schedule indexes from historical snapshots in batches. It counts records awaiting verification separately from isolated records and rechecks the latter in the background, preserving the original message. Both the [console API](docs/api.en.md#console-summaries-and-delivery-insights) and the original [cursor-based list API](docs/api.en.md#task-list-pagination) remain available.
 
 ## Build and verify
 
-Pushes to `main` and pull requests trigger launcher checks, a console build, Java tests and Chromium tests against the packaged application. On Windows, CI builds from a clean checkout with `start.cmd` and checks JAR reuse. Ubuntu and both macOS architectures use temporary directories to test startup, shutdown, the browser URL and H2 persistence after a restart.
+Pushes to `main` and pull requests trigger launcher checks, a console build, Java tests and Chromium tests against the packaged application. Ubuntu and both macOS architectures use temporary directories to test startup, shutdown, the browser URL and H2 persistence after a restart.
 
 To build the Vue 3 console and Spring Boot service as one JAR and run the complete browser suite, start in the repository root.
 
@@ -219,8 +219,8 @@ npx playwright install chromium --only-shell
 npm run test:e2e
 ```
 
-The browser tests use the packaged JAR with a separate in-memory database on port 18479. [GitHub Actions](.github/workflows/verify.yml) runs the full suite on Linux and exercises the platform launchers. The Windows x64 and ARM64 jobs check the OS, Node.js and Java architectures, build with `start.cmd`, verify JAR reuse and start the service with in-memory H2 to check the readiness API and home page. To run a verified build directly from the project root, use `java -jar server/target/relaydesk-0.1.0.jar`. The default bind address is `127.0.0.1`.
+The browser tests use the packaged JAR with a separate in-memory database on port `18479`. [GitHub Actions](.github/workflows/verify.yml) runs the full suite on Linux and exercises the platform launchers. The Windows x64 and ARM64 jobs check the OS, Node.js and Java architectures, build from a clean checkout with `start.cmd`, verify JAR reuse and start the service with in-memory H2 to check the readiness API and home page. To run a verified build directly from the project root, use `java -jar server/target/relaydesk-0.1.0.jar`. The default bind address is `127.0.0.1`.
 
-The [regression testing guide in Chinese](docs/verification.md) lists exceptional cases, boundaries, expected results and individual tests. File recovery tests cover an abrupt H2 shutdown and reopening the database. Power loss and hardware failures are outside their scope. To check just the walkthrough and language switching after packaging, run `npm --prefix web run test:e2e -- walkthrough.spec.ts language.spec.ts` from the repository root.
+The [regression testing guide](docs/verification.en.md) lists exceptional cases, boundaries, expected results and individual tests. File recovery tests cover an abrupt H2 shutdown and reopening the database. Power loss and hardware failures are outside their scope. To check just the walkthrough and language switching after packaging, run `npm --prefix web run test:e2e -- walkthrough.spec.ts language.spec.ts` from the repository root.
 
 For development, stop any packaged instance first. Open two terminals in the project root. Run `mvn -f server/pom.xml spring-boot:run` in one and `npm --prefix web run dev` in the other. Open the local URL printed by Vite. It proxies `/api` to port `8080`.

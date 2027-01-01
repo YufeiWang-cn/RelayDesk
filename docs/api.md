@@ -1,6 +1,6 @@
 # 一条任务的完整生命周期
 
-[项目首页](../README.md) · [操作手册](guide.md) · [回归验证](verification.md)
+[English](api.en.md) · [项目首页](../README.md) · [操作手册](guide.md) · [回归验证](verification.md)
 
 服务默认监听 `http://127.0.0.1:8080`。示例使用 Bash 和 curl。服务生成任务编号和操作时间，返回的时间统一为 UTC。定时发送时由客户端提供带时区偏移的计划时间。
 

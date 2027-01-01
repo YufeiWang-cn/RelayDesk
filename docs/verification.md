@@ -1,6 +1,8 @@
 # 回归验证手册
 
-[选择测试](#选择测试) · [草稿与分组](#草稿与分组) · [审核与修订](#审核与修订) · [列表分页与批量读取](#列表分页与批量读取) · [排期与恢复](#排期与恢复) · [重试与回执](#重试与回执)
+[项目首页](../README.md) · [English](verification.en.md) · [启动说明](launch.md) · [操作手册](guide.md) · [API 手册](api.md)
+
+[选择测试](#选择测试) · [启动和模块边界](#启动和模块边界) · [草稿与分组](#草稿与分组) · [审核与修订](#审核与修订) · [列表分页与批量读取](#列表分页与批量读取) · [工作台与业务回归](#工作台与业务回归) · [排期与恢复](#排期与恢复) · [重试与回执](#重试与回执)
 
 ## 选择测试
 
@@ -35,7 +37,13 @@ npm --prefix web run test:e2e -- language.spec.ts
 
 ## 启动和模块边界
 
-在 Windows 上从项目外调用 [start.cmd](../start.cmd)，在 macOS 上运行 [start.command](../start.command)，在 Linux 上执行 [start.sh](../start.sh)。用独立工作区和空闲端口，依次检查中英文提示、就绪地址、重复启动、Ctrl+C 停止和重启后保留分组。详细步骤见[启动说明](launch.md)。自动化运行环境用[临时副本](../scripts/check-launch.sh)捕获浏览器目标地址，避免打开桌面窗口。
+在 Windows 上从项目外调用 [start.cmd](../start.cmd)，在 macOS 上运行 [start.command](../start.command)，在 Linux 上执行 [start.sh](../start.sh)。用独立工作区和空闲端口，依次检查中英文提示、就绪地址、重复启动、Ctrl+C 停止和重启后保留分组。详细步骤见[启动说明](launch.md)。Ubuntu 和 macOS 的自动化检查用[临时副本](../scripts/check-launch.sh)捕获浏览器目标地址，避免打开桌面窗口。
+
+**Windows 原生启动检查**　在同一提交的 [GitHub Actions](../.github/workflows/verify.yml) 日志中，分别核对 `windows-latest`（x64）和 `windows-11-arm`（ARM64）两个任务。
+
+1. 核对 Windows、Node.js 和 Java 报告的架构。x64 任务应分别为 `X64`、`x64`、`amd64`，ARM64 任务应分别为 `Arm64`、`arm64`、`aarch64`。在 ARM64 上使用模拟运行的 x64 工具不能通过此项检查。
+2. 从干净的工作区运行 `start.cmd --build-only`，再次执行后确认已验证的 JAR 得到复用，`server/target/.relaydesk-launch` 和 `server/target/relaydesk-0.1.0.jar` 的修改时间都不变。
+3. [Windows 启动测试](../scripts/check-launch.ps1)在空闲的本机端口使用内存 H2，以 `--no-browser --lang=en` 启动。启动核对期间可暂时收到 `503`。确认 `/api/readiness` 在 90 秒内返回 `200`、`application=RelayDesk` 和 `ready=true`，再检查 `/?lang=en` 返回 `200`，且 HTML 中包含 RelayDesk 和 `id="app"`。
 
 | 场景 | 预期结果 | 验证入口 |
 | --- | --- | --- |

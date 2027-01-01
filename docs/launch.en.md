@@ -2,7 +2,7 @@
 
 [中文](launch.md) · [Project overview](../README.en.md) · [User guide](guide.en.md)
 
-Clone or extract the repository into a writable directory. Spaces and Chinese characters in the path are supported. The server binds to `127.0.0.1` and simulates delivery locally. Before upgrading an existing copy, stop the server and back up the `data/` directory in the project root.
+Clone the repository or extract a trusted archive into a writable directory. Spaces and Chinese characters in the path are supported. The server binds to `127.0.0.1` and simulates delivery locally. Before upgrading an existing copy, stop the server and back up the `data/` directory in the project root.
 
 ## Prerequisites
 
