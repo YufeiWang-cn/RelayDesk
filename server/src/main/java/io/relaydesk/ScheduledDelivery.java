@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -20,6 +21,7 @@ class ScheduledDelivery implements ApplicationRunner {
     private static final long BUDGET_NANOS = TimeUnit.SECONDS.toNanos(1);
     private final TaskStore store;
     private final Clock clock;
+    private final StartupReadiness readiness;
     private final SchedulerStats stats = new SchedulerStats();
     private record Scan(Instant through, TaskStore.DueTask after) {}
     private Scan scan;
@@ -27,6 +29,12 @@ class ScheduledDelivery implements ApplicationRunner {
     private Long auditBefore;
 
     ScheduledDelivery(TaskStore store, Clock clock) {
+        this(store, clock, () -> true);
+    }
+
+    @Autowired
+    ScheduledDelivery(TaskStore store, Clock clock, StartupReadiness readiness) {
+        this.readiness = readiness;
         this.store = store;
         this.clock = clock;
     }
@@ -50,15 +58,24 @@ class ScheduledDelivery implements ApplicationRunner {
         startupComplete = true;
     }
 
+    private boolean ready() {
+        return startupComplete && readiness.ready();
+    }
+
+    @Scheduled(initialDelay = 5000, fixedDelay = 5000)
+    void recheckIsolated() {
+        if (ready()) store.recheckIsolated();
+    }
+
     // Keep integrity checks separate from the dispatch budget and the isolated-row queue.
     @Scheduled(initialDelay = 5000, fixedDelay = 5000)
     void auditProjections() {
-        if (startupComplete) auditBefore = store.auditProjections(auditBefore);
+        if (ready()) auditBefore = store.auditProjections(auditBefore);
     }
 
     @Scheduled(fixedDelay = 2000)
     void dispatchWhenReady() {
-        if (startupComplete) tick();
+        if (ready()) tick();
     }
 
     void tick() {

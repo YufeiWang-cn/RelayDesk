@@ -47,6 +47,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS task_retry_once ON message_task(retry_sent_for
 -- NULL requires legacy recovery, '' means the record was created without a retry source.
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_ref VARCHAR(40);
 CREATE INDEX IF NOT EXISTS task_retry_ref ON message_task(retry_ref, seq);
+-- When a quarantined receipt conflicts with its recorded origin, a second original can
+-- be named only in the snapshot. Its lookup key changes atomically with summary_issue.
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_conflict_source VARCHAR(40);
+CREATE INDEX IF NOT EXISTS task_retry_conflict ON message_task(retry_conflict_source, summary_issue);
 CREATE INDEX IF NOT EXISTS task_retry_origin ON message_task(retry_origin);
 CREATE INDEX IF NOT EXISTS task_revision_origin ON message_task(revision_origin);
 

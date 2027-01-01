@@ -106,7 +106,7 @@ class TaskPageTest {
         Clock clock = Clock.fixed(DUE.minusSeconds(1), ZoneOffset.UTC);
         new ScheduledDelivery(store, clock).run(null);
         assertThat(mapper.reads).isEqualTo(ROWS);
-        var api = new WorkbenchApi(store, jdbc, clock);
+        var api = TestApis.workbench(store, jdbc, clock);
         var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
         var first = api.page(params).getBody();
         assertThat(first.total()).isEqualTo(ROWS);
@@ -178,12 +178,12 @@ class TaskPageTest {
         worker.run(null);
         assertThat(worker.snapshot().restoreFailures()).isEqualTo(3);
         sql.update("UPDATE message_task SET snapshot=? WHERE task_id='timer-2'", valid);
-        var api = new WorkbenchApi(store, jdbc, clock);
+        var api = TestApis.workbench(store, jdbc, clock);
         var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
         for (int attempt = 0; attempt < 3; attempt++) {
             store.recheckIsolated();
             var page = api.page(params).getBody();
-            assertThat(page.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("timer-2");
+            assertThat(page.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("timer-2");
             assertThat(page.isolated()).isEqualTo(2);
             assertThat(page.pending()).isZero();
             assertThat(store.diagnostics().items()).containsExactlyInAnyOrder(
@@ -204,7 +204,7 @@ class TaskPageTest {
         var worker = new ScheduledDelivery(store, clock);
         worker.run(null);
         assertThat(worker.snapshot().restoreFailures()).isOne();
-        var api = new WorkbenchApi(store, jdbc, clock);
+        var api = TestApis.workbench(store, jdbc, clock);
         var params = new org.springframework.util.LinkedMultiValueMap<String, String>();
         var before = api.page(params).getBody();
         assertThat(before.rows()).isEmpty();
@@ -215,7 +215,7 @@ class TaskPageTest {
         var after = api.page(params).getBody();
         assertThat(after.token()).isNotEqualTo(before.token());
         assertThat(after.isolated()).isZero();
-        assertThat(after.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("timer-2");
+        assertThat(after.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("timer-2");
         assertThat(store.checked("timer-2").version()).isOne();
         int reads = mapper.reads;
         store.recheckIsolated();
@@ -228,7 +228,7 @@ class TaskPageTest {
         Clock clock = Clock.fixed(DUE.minusSeconds(1), ZoneOffset.UTC);
         new ScheduledDelivery(store, clock).run(null);
         int restored = mapper.reads;
-        var report = new WorkbenchApi(store, jdbc, clock).report(null).getBody();
+        var report = TestApis.workbench(store, jdbc, clock).report(null).getBody();
         assertThat(report.total().tasks).isZero();
         assertThat(report.isolated()).isZero();
         assertThat(mapper.reads).isEqualTo(restored);

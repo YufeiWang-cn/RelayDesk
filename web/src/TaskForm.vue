@@ -2,19 +2,20 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CircleAlert, FilePlus2, RefreshCw, Save } from '@lucide/vue'
 import Panel from './Panel.vue'
+import type { FamilyRead } from './workbench'
 import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
 import { canCreate, type Actor } from './actors'
 import { beginDraftRequest, draftChanges, findDraftRequest, finishDraftRequest } from './pendingDraft'
-import { ApiError, canEditDraft, channels, fetchJson, hasVisibleText, needsDeadline, readTasks, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
+import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   externalUpdate: boolean, storageUnavailable: boolean
-  remote: boolean, readFamily: (id: string, version: number) => Promise<Task[]>
+  readFamily: (id: string, version: number) => Promise<FamilyRead>
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
   actor: Actor, draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
-const emit = defineEmits<{ created: [task: Task, family?: Task[]], edited: [task: Task], close: [], conflict: [edit?: Task], writing: [task?: Task] }>()
+const emit = defineEmits<{ created: [task: Task, family?: FamilyRead], edited: [task: Task], close: [], conflict: [edit?: Task], writing: [task?: Task] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
 const original = props.draft
 const title = ref(original?.title ?? '')
@@ -104,9 +105,8 @@ async function openReplay(saved: Replay) {
   error.value = ''
   recoveryKey.value = pending.key
   try {
-    const family = props.remote ? await props.readFamily(task.id, task.version)
-      : (await readTasks(() => true, await fetchJson<Task[]>('tasks')))?.tasks
-    const latest = family?.find(t => t.id === task.id)
+    const family = await props.readFamily(task.id, task.version)
+    const latest = family.members.find(t => t.id === task.id)
     if (!latest || !validSnapshot(latest, task)) throw new Error('暂时无法读取最新任务。')
     const current = draftChanges(pending.body, template, content, latest)
     const needsReview = previous
@@ -191,12 +191,13 @@ async function submit(recover = false) {
   } catch (e) {
     error.value = (e as Error).message
     if (pending) {
-      if (e instanceof ApiError && e.status === 409 && e.code === 'TASK_ISOLATED') {
-        // The key already belongs to a saved task. Reuse it even after a reload or another Create click.
+      const starting = e instanceof ApiError && e.starting
+      if ((starting && pending.replay) || (e instanceof ApiError && e.status === 409 && e.code === 'TASK_ISOLATED')) {
+        // A restart can reject this replay without resolving the original write.
         recoveryKey.value = pending.key
         error.value += ' 已保留原请求标识，请在恢复后点击「核对旧请求」。' +
           (pending.persisted ? '' : '浏览器无法暂存请求，请勿刷新页面。')
-      } else if (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409)) {
+      } else if (starting || (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409))) {
         finishDraftRequest(pending)
         recoveryKey.value = ''
       } else {

@@ -161,7 +161,7 @@ class SnapshotIsolationTest {
 
     @Test
     void indexMismatchesCannotRedirectWritesLeakCsvOrReplayAnotherTask() throws Exception {
-        var creation = new TaskApi.CreateTask("模拟草稿", "arrival", List.of("demo-007"), null);
+        var creation = new TaskCommands.CreateTask("模拟草稿", "arrival", List.of("demo-007"), null);
         Task draft = Task.create("draft", creation.title(), TemplateCatalog.require("arrival"),
                 creation.recipients(), Instant.now(), AUTHOR);
         store.insert("isolation-key", store.write(creation), draft);
@@ -188,7 +188,7 @@ class SnapshotIsolationTest {
     @Test
     void isolatedCreationIsDistinguishableFromKeyConflictAndReplaysAfterRecovery() throws Exception {
         String key = "retained-key";
-        String body = store.write(new TaskApi.CreateTask("待核对草稿", "arrival", List.of("demo-007"), null));
+        String body = store.write(new TaskCommands.CreateTask("待核对草稿", "arrival", List.of("demo-007"), null));
         var saved = mvc.perform(post("/api/tasks").header("X-Relay-Actor", "AUTHOR").header("Idempotency-Key", key)
                         .contentType(APPLICATION_JSON).content(body))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsByteArray();

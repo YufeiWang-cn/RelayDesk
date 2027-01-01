@@ -27,7 +27,22 @@ RelayDesk 让你在一台电脑上走完短信、邮件和 RCS 富媒体消息�
 
 ## 快速启动
 
-准备 Git、JDK 17、Maven 3.9、Node.js 22.12 以上版本和 npm。首次构建需要联网下载依赖。
+准备 JDK 17、Maven 3.9、Node.js 22.12 以上版本和 npm。首次构建需要联网下载缺少的依赖。下载并解压仓库，或用 Git 克隆到本地。
+
+**Windows 一键启动**　在项目根目录双击 [start.cmd](start.cmd)。脚本检查依赖、构建前端、运行 Java 测试并校验 JAR。服务完成启动核对后自动打开浏览器。保留命令窗口，按 Ctrl+C 停止服务。再次双击会复用已就绪的服务。更新代码后请先停止旧服务，再双击启动。
+
+也可以在项目根目录执行 `node scripts/start.mjs`。以下选项适用于两个入口。
+
+| 选项 | 用途 |
+| --- | --- |
+| `--port=8081` | 指定其他本地端口。端口被其他应用占用时脚本会退出，不会停止已有进程 |
+| `--no-browser` | 保留服务和终端输出，不自动打开浏览器 |
+| `--build-only` | 只准备可运行的 JAR |
+| `--rebuild` | 重新构建并验证，即使源码和 JAR 未变 |
+
+脚本始终以项目根目录作为工作目录，数据保存在此处的 `data/`。首次成功构建后会记录源码和 JAR 的摘要，后续内容不变时直接启动。该检查包含前后端共用的报表规则。若依赖已经安装且与锁文件相符，脚本会复用它们。缺失或不匹配时会执行 `npm ci`，请保持网络可用。
+
+### 手动构建与启动
 
 ```sh
 git clone https://github.com/YufeiWang-cn/RelayDesk.git
@@ -109,9 +124,20 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 ## 系统架构
 
-浏览器按页展示任务，打开详情时读取关联记录。Spring Boot 负责身份检查、状态变更、定时调度和投递统计。手动操作与后台调度共用领域规则和存储，关闭浏览器后，运行中的服务仍会处理排期。
+浏览器按页展示任务，打开详情时读取关联记录。服务保持单进程、单数据库和单 JAR 部署。启动时先核对重试历史和排期，再开放 HTTP 业务接口、定时投递和后台复查。手动操作与后台调度共用领域规则和存储，关闭浏览器后，运行中的服务仍会处理排期。
 
 ![浏览器通过 HTTP 访问 Spring Boot，接口和定时调度共用 Java 领域规则与 JDBC 存储，任务和分组分别写入本地 H2](docs/images/architecture.svg)
+
+### 代码分工
+
+| 模块 | 职责 |
+| --- | --- |
+| [工作台状态](web/src/taskState.ts) · [页面协调](web/src/taskDesk.ts) | 分开维护分页摘要、旧版全量目录和关联详情。弹窗、轮询与报表更新分别处理 |
+| [启动检查](server/src/main/java/io/relaydesk/StartupReadiness.java) · [任务应用服务](server/src/main/java/io/relaydesk/TaskCommands.java) | 按服务就绪状态接收命令，核对操作身份、版本和请求标识，调用任务领域模型 |
+| [工作台查询](server/src/main/java/io/relaydesk/WorkbenchQueries.java) · [任务读取](server/src/main/java/io/relaydesk/TaskQueries.java) | 集中管理查询计划和关联读取，列表计数与分页在同一只读事务中完成 |
+| [任务存储](server/src/main/java/io/relaydesk/TaskStore.java) · [数据恢复](server/src/main/java/io/relaydesk/TaskRecovery.java) | 按版本写入业务结果，独立复查隔离记录、摘要、冲突来源和到期时间 |
+| [快照装载](server/src/main/java/io/relaydesk/SnapshotReader.java) · [快照核验](server/src/main/java/io/relaydesk/SnapshotIsolation.java) | 先取齐首发及历代记录，再校验快照和申请链。校验规则可以脱离数据库独立测试 |
+| [报表跟进规则](server/src/main/resources/delivery-follow-up.json) | 服务端报表和旧接口的浏览器统计共用同一张有序决策表，按稳定的状态码生成跟进说明 |
 
 ### 设计与取舍
 
@@ -131,10 +157,11 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 ## 测试与开发
 
-[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows 任务另行使用 `start.cmd` 从干净的工作区构建，并检查再次执行时能否复用已验证的 JAR。
 
 ```sh
 # 在已安装前端依赖的仓库根目录执行
+node --test scripts/start.test.mjs
 npm --prefix web run build
 mvn -f server/pom.xml -Pweb clean verify
 

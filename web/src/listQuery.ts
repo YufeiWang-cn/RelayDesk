@@ -8,7 +8,6 @@ export function useListQuery(options: {
   onTasks: () => boolean
   enabled: () => boolean
   refresh: () => void
-  invalidate: () => void
 }) {
   const channel = ref<Channel | 'ALL'>('ALL')
   const stage = ref<Filter>('ALL')
@@ -23,6 +22,7 @@ export function useListQuery(options: {
   const pending = computed(() => loading.value || timer.value !== undefined)
   let active: { path: string, controller: AbortController } | undefined
   let immediate = false
+  let generation = 0
 
   // Vue's v-model already ignores uncommitted IME text. A composition can
   // commit several code points at once and still be part of a longer query.
@@ -37,6 +37,7 @@ export function useListQuery(options: {
   }
 
   function begin() {
+    ++generation
     cancelDelay()
     active?.controller.abort()
     active = { path: path.value, controller: new AbortController() }
@@ -54,7 +55,7 @@ export function useListQuery(options: {
     if (!active) return
     active.controller.abort()
     finish(active)
-    options.invalidate()
+    ++generation
   }
 
   watch([query, channel, stage], () => { currentPage.value = 1 })
@@ -80,8 +81,8 @@ export function useListQuery(options: {
     if (pending.value) listDirty.value = true
     cancelDelay()
     if (active) cancelRequest()
-    else options.invalidate()
+    else ++generation
   }
   onBeforeUnmount(suspend)
-  return { channel, stage, query, currentPage, shownPath, listDirty, path, changing, loading, pending, begin, finish, suspend, onInput }
+  return { generation: () => generation, channel, stage, query, currentPage, shownPath, listDirty, path, changing, loading, pending, begin, finish, suspend, onInput }
 }

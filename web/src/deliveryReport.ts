@@ -1,12 +1,13 @@
 import { channelIds, validRetryRecipients, type Channel, type Task } from './relay'
 import { expiresAt } from './deliveryPolicy'
+import { legacyFollowUp, readFollowUp, type FollowUp } from './followUp'
 
 type Reference = Pick<Task, 'id' | 'channel' | 'title' | 'sourceTaskId'>
 export type Report = ReturnType<typeof deliveryReport>
-interface RecipientDelivery { lastDeliveryId: string, followUp: string }
-export interface Outstanding {
+interface RecipientDelivery extends FollowUp { lastDeliveryId: string }
+export interface Outstanding extends RecipientDelivery {
   task: Reference, failed: number, recovered: number, remaining: number,
-  recipients: string[], lastDeliveryId: string, followUp: string
+  recipients: string[]
   recipientOverrides?: Record<string, RecipientDelivery>
 }
 
@@ -91,24 +92,22 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
     const selected = channel === 'ALL' || task.channel === channel
     if (selected && remaining) {
       const key = task.channel + '/' + task.id
-      const status = latest.get(key)?.status
-      const followUp = isolated ? '请先核对隔离记录' : lastDelivery.has(key) ? '已重试，不能再次投递'
-        : status === 'COMPLETED' ? '重试未实际投递，请核对'
-        : utcDay * 86_400_000 >= expiresAt(task) ? '正文已过期'
-        : !validRetryRecipients(task) ? '失败名单异常，请核对' : !status ? '可申请重试'
-        : ['REJECTED', 'CANCELLED'].includes(status) ? '可重新申请'
-        : status === 'EXPIRED' ? '重试已过期' : '已有重试申请'
+      const facts = {
+        isolated: isolated > 0, sent: lastDelivery.has(key), latest: latest.get(key)?.status,
+        bodyExpired: utcDay * 86_400_000 >= expiresAt(task), invalidRecipients: !validRetryRecipients(task),
+      }
+      const advice = legacyFollowUp(facts)
       const lastDeliveryId = lastDelivery.get(key) ?? task.id
       const recipientOverrides: Record<string, RecipientDelivery> = {}
       if (lastDelivery.has(key)) for (const id of recipients) {
         const member = key + '/' + id
         const actual = failedRetries.get(member) ?? task.id
         if (actual === lastDeliveryId) continue
-        const reason = isolated || failedRetries.has(member) ? followUp
-          : blockedRetries.has(member) ? '重试被拦截，未实际投递' : '未参与重试，请核对'
-        recipientOverrides[id] = { lastDeliveryId: actual, followUp: reason }
+        const reason = failedRetries.has(member) ? advice
+          : legacyFollowUp(facts, blockedRetries.has(member) ? 'memberBlocked' : 'memberSkipped')
+        recipientOverrides[id] = { lastDeliveryId: actual, ...reason }
       }
-      unresolved.push({ task, failed, recovered, remaining, recipients, lastDeliveryId, followUp, recipientOverrides })
+      unresolved.push({ task, failed, recovered, remaining, recipients, lastDeliveryId, ...advice, recipientOverrides })
     }
     const group = channels.find(row => row.channel === task.channel)!
     for (const counts of selected ? [group, total] : [group]) {
@@ -126,18 +125,44 @@ export function deliveryReport(tasks: readonly Task[], channel: Channel | 'ALL' 
   return { total, channels, unresolved, retry, expired, isolated, observedAt: new Date(now).toISOString() }
 }
 
+// Validate the transport response once, before replacing the current report.
+export function readReport(result: Report): Report {
+  if (!result?.total || !result.retry || !result.expired || !Array.isArray(result.channels) ||
+      !Number.isFinite(Date.parse(result.observedAt)) || !Number.isSafeInteger(result.isolated) || result.isolated < 0 ||
+      !Array.isArray(result.unresolved) || result.unresolved.some(row =>
+        !Array.isArray(row?.recipients) || row.recipients.length !== row.remaining) ||
+      result.unresolved.reduce((sum, row) => sum + row.remaining, 0) !== result.total.remaining) {
+    throw new Error('投递统计与明细不一致，请刷新核对。')
+  }
+  const unresolved = result.unresolved.map(row => {
+    const recipientOverrides: Record<string, RecipientDelivery> = {}
+    for (const [member, override] of Object.entries(row.recipientOverrides ?? {})) {
+      if (!row.recipients.includes(member)) throw new Error('跟进名单与投递明细不一致，请刷新核对。')
+      recipientOverrides[member] = { lastDeliveryId: override.lastDeliveryId, ...readFollowUp(override) }
+    }
+    return { ...row, ...readFollowUp(row), recipientOverrides }
+  })
+  return { ...result, unresolved }
+}
+
+function validId(id: unknown) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id)
+}
+
 // Export exactly the snapshot on screen. Original, per-attempt receipts remain untouched.
 export function outstandingCsv(report: Report) {
   if (report.isolated) throw new Error('存在隔离记录，请先核对数据。')
   const lines = ['首发任务编号,最近实际投递编号,投递通道,虚拟收件人,重试状态,统计时间(UTC)']
   for (const entry of report.unresolved) {
     const { task, recipients } = entry
-    if (!/^[A-Za-z0-9_-]{1,40}$/.test(task.id) || !channelIds.includes(task.channel) ||
+    if (!validId(task.id) || !channelIds.includes(task.channel) || !Number.isFinite(Date.parse(report.observedAt)) ||
         !/^\d{4}-[0-9T:.-]+Z$/.test(report.observedAt)) throw new Error('统计字段异常，无法导出。')
     for (const recipient of recipients) {
-      if (!/^demo-\d{3}$/.test(recipient)) throw new Error('收件人记录异常，无法导出。')
-      const { lastDeliveryId, followUp } = entry.recipientOverrides?.[recipient] ?? entry
-      if (!/^[A-Za-z0-9_-]{1,40}$/.test(lastDeliveryId) || !/^[\u4e00-\u9fff，]+$/u.test(followUp)) {
+      if (!/^demo-(?!000)\d{3}$/.test(recipient)) throw new Error('收件人记录异常，无法导出。')
+      const delivery = entry.recipientOverrides?.[recipient] ?? entry
+      const { lastDeliveryId } = delivery
+      const { followUp } = readFollowUp(delivery)
+      if (!validId(lastDeliveryId)) {
         throw new Error('统计字段异常，无法导出。')
       }
       lines.push([task.id, lastDeliveryId, task.channel, recipient, followUp, report.observedAt].join(','))

@@ -487,3 +487,50 @@ test('the tab can retry after closing the form when session storage is denied', 
   expect(keys).toHaveLength(2)
   expect(keys[1]).toBe(keys[0])
 })
+
+for (const replay of [false, true]) {
+  test('a startup rejection preserves input and only keeps a previously uncertain key · ' + (replay ? 'replay' : 'first attempt'),
+    async ({ page }) => {
+      const title = '启动核对 ' + randomUUID()
+      const keys: string[] = []
+      const message = '服务正在恢复历史任务，请稍后重试。'
+      const check = page.getByRole('button', { name: '核对旧请求', exact: true })
+      await page.route('**/api/tasks', async route => {
+        if (route.request().method() !== 'POST') return route.continue()
+        keys.push(route.request().headers()['idempotency-key'])
+        if (replay && keys.length === 1) {
+          expect((await route.fetch()).status()).toBe(201)
+          return route.abort()
+        }
+        if (keys.length === (replay ? 2 : 1)) {
+          return route.fulfill({ status: 503, json: { code: 'SERVICE_STARTING', message } })
+        }
+        const response = await route.fetch()
+        expect(response.status()).toBe(replay ? 200 : 201)
+        return route.fulfill({ response })
+      })
+
+      await page.goto('/')
+      await submitDraft(page, title)
+      if (replay) await check.click()
+      await expect(page.locator('dialog [role=alert]')).toContainText(message)
+      await expect(page.locator('dialog [role=alert]')).not.toContainText('创建结果未确认')
+      await expect(page.locator('#title')).toHaveValue(title)
+      await expect(page.locator('#recipients')).toHaveValue('demo-317, demo-318')
+      const pending = await page.evaluate(() => JSON.stringify(sessionStorage))
+      if (replay) {
+        expect(pending).toContain(keys[0])
+        await check.click()
+        await expect(page.locator('dialog .task-id')).toBeVisible()
+        expect(keys).toEqual([keys[0], keys[0], keys[0]])
+      } else {
+        expect(pending).not.toContain(keys[0])
+        await expect(check).toHaveCount(0)
+        await page.getByRole('button', { name: '创建草稿', exact: true }).click()
+        await expect(page.locator('dialog .task-id')).toBeVisible()
+        expect(keys).toHaveLength(2)
+        expect(keys[1]).not.toBe(keys[0])
+      }
+      expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(keys[0])
+    })
+}

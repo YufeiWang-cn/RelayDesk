@@ -1,0 +1,19 @@
+[
+  { "expected": "CHECK_ISOLATION", "isolated": true, "sent": true, "latest": "COMPLETED", "member": "memberBlocked" },
+  { "expected": "RECIPIENT_BLOCKED", "sent": true, "latest": "COMPLETED", "member": "memberBlocked" },
+  { "expected": "RECIPIENT_SKIPPED", "sent": true, "latest": "COMPLETED", "member": "memberSkipped" },
+  { "expected": "ALREADY_RETRIED", "sent": true, "latest": "COMPLETED", "bodyExpired": true, "invalidRecipients": true },
+  { "expected": "RETRY_NOT_SENT", "latest": "COMPLETED", "bodyExpired": true },
+  { "expected": "CONTENT_EXPIRED", "latest": "CANCELLED", "bodyExpired": true, "invalidRecipients": true },
+  { "expected": "INVALID_RECIPIENTS", "latest": "REJECTED", "invalidRecipients": true },
+  { "expected": "CAN_RETRY" },
+  { "expected": "CAN_REAPPLY", "latest": "REJECTED" },
+  { "expected": "CAN_REAPPLY", "latest": "CANCELLED" },
+  { "expected": "RETRY_EXPIRED", "latest": "EXPIRED" },
+  { "expected": "RETRY_PENDING", "latest": "DRAFT" },
+  { "expected": "RETRY_PENDING", "latest": "PENDING" },
+  { "expected": "RETRY_PENDING", "latest": "REVIEW" },
+  { "expected": "RETRY_PENDING", "latest": "APPROVED" },
+  { "expected": "RETRY_PENDING", "latest": "SCHEDULED" },
+  { "expected": "RETRY_PENDING", "latest": "ON_HOLD" }
+]

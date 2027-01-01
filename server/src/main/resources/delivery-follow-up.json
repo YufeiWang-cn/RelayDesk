@@ -1,0 +1,13 @@
+[
+  { "when": ["isolated"], "code": "CHECK_ISOLATION", "label": "请先核对隔离记录" },
+  { "when": ["memberBlocked"], "code": "RECIPIENT_BLOCKED", "label": "重试被拦截，未实际投递" },
+  { "when": ["memberSkipped"], "code": "RECIPIENT_SKIPPED", "label": "未参与重试，请核对" },
+  { "when": ["sent"], "code": "ALREADY_RETRIED", "label": "已重试，不能再次投递" },
+  { "when": ["COMPLETED"], "code": "RETRY_NOT_SENT", "label": "重试未实际投递，请核对" },
+  { "when": ["bodyExpired"], "code": "CONTENT_EXPIRED", "label": "正文已过期" },
+  { "when": ["invalidRecipients"], "code": "INVALID_RECIPIENTS", "label": "失败名单异常，请核对" },
+  { "when": ["noRetry"], "code": "CAN_RETRY", "label": "可申请重试" },
+  { "when": ["REJECTED", "CANCELLED"], "code": "CAN_REAPPLY", "label": "可重新申请" },
+  { "when": ["EXPIRED"], "code": "RETRY_EXPIRED", "label": "重试已过期" },
+  { "when": ["DRAFT", "PENDING", "REVIEW", "APPROVED", "SCHEDULED", "ON_HOLD"], "code": "RETRY_PENDING", "label": "已有重试申请" }
+]

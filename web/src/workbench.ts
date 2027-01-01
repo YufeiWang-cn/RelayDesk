@@ -24,11 +24,19 @@ export function asSummary(task: Task): TaskSummary {
   return { id, version, title, channel, status, createdAt, scheduledAt, sourceTaskId, revisionOf, recipientCount: task.receipts.length }
 }
 
-export async function readWorkbench(path: string, current: () => boolean, signal?: AbortSignal) {
+// A summary page never contains complete tasks. Only the legacy cursor path
+// can supply a client-side catalogue for filtering, counts and delivery reports.
+type LegacyRead = { kind: 'legacy', catalogue: Task[], isolated: number }
+export type FamilyRead = { members: Task[], legacy?: LegacyRead }
+export type WorkbenchRead =
+  | { kind: 'summary', overview: Overview, isolated: number }
+  | LegacyRead
+
+export async function readWorkbench(path: string, current: () => boolean, signal?: AbortSignal): Promise<WorkbenchRead | undefined> {
   const { data, headers } = await fetchJson<Overview | Task[]>(path, undefined, true, signal)
   if (Array.isArray(data)) {
     const legacy = await readTasks(current, { data, headers })
-    return legacy && { ...legacy, overview: undefined }
+    return legacy && { kind: 'legacy', catalogue: legacy.tasks, isolated: legacy.isolated }
   }
   if (!data || !Array.isArray(data.rows) || typeof data.token !== 'string' || !data.token ||
     (data.reportToken !== undefined && (typeof data.reportToken !== 'string' || !data.reportToken)) ||
@@ -45,7 +53,7 @@ export async function readWorkbench(path: string, current: () => boolean, signal
     new Set(data.rows.map(row => row.id)).size !== data.rows.length) {
     throw new Error('任务摘要不完整，请刷新后重试。')
   }
-  return { tasks: [] as Task[], isolated: data.isolated, overview: data }
+  return { kind: 'summary', overview: data, isolated: data.isolated }
 }
 
 export async function readFamily(id: string, minimumVersion = 1) {
@@ -61,4 +69,39 @@ export async function matchesFamily(id: string, members: Map<string, Task>) {
   return Array.isArray(versions) && versions.length === members.size &&
     new Set(versions.map(row => row.id)).size === members.size &&
     versions.every(row => members.has(row.id) && members.get(row.id)!.version === row.version)
+}
+
+// Mirror the scope of /family when an older server only offers cursor pages.
+export function legacyFamily(tasks: Task[], id: string) {
+  const task = tasks.find(candidate => candidate.id === id)
+  if (!task) return []
+  const parent = task.sourceTaskId ?? task.revisionOf ?? id
+  return tasks.filter(t => t.id === id || t.id === parent ||
+    t.sourceTaskId === id || t.sourceTaskId === parent || t.revisionOf === id || t.revisionOf === parent)
+}
+
+export async function readLegacyFamily(id: string, minimumVersion: number, current: () => boolean): Promise<FamilyRead> {
+  const all = await readTasks(current, await fetchJson<Task[]>('tasks'))
+  if (!all || !current()) throw new Error('任务列表已更新，请重新核对。')
+  const members = legacyFamily(all.tasks, id)
+  if (!members.some(t => t.id === id && t.version >= minimumVersion)) throw new Error('暂时无法读取最新任务。')
+  // The dialog uses the linked subset. Once confirmed, replace the entire cursor
+  // result so new deliveries and isolated rows also reach the catalogue and CSV.
+  return { members, legacy: { kind: 'legacy', catalogue: all.tasks, isolated: all.isolated } }
+}
+
+export function legacyPage(tasks: Task[], page: number, channel: Channel | 'ALL', stage: Filter, query: string) {
+  const keyword = query.trim().toLowerCase()
+  const inReview = (t: Task) => t.status === 'PENDING' || t.status === 'REVIEW'
+  const filtered = tasks.filter(t =>
+    (channel === 'ALL' || t.channel === channel) &&
+    (stage === 'ALL' || stage === t.status || (stage === 'AUDIT' && inReview(t))) &&
+    (!keyword || (t.title + ' ' + t.id).toLowerCase().includes(keyword)))
+  return {
+    all: tasks.length, audit: tasks.filter(inReview).length,
+    approved: tasks.filter(t => t.status === 'APPROVED').length,
+    completed: tasks.filter(t => t.status === 'COMPLETED').length,
+    total: filtered.length,
+    rows: filtered.slice((page - 1) * pageSize, page * pageSize).map(asSummary),
+  }
 }

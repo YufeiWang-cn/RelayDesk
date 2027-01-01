@@ -34,7 +34,7 @@ class IndexRepairTest {
     private final JdbcClient jdbc = JdbcClient.create(db);
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final TaskStore store = new TaskStore(jdbc, json);
-    private final WorkbenchApi api = new WorkbenchApi(store, jdbc, CLOCK);
+    private final WorkbenchApi api = TestApis.workbench(store, jdbc, CLOCK);
     private final ScheduledDelivery worker = new ScheduledDelivery(store, CLOCK);
 
     @AfterEach
@@ -55,7 +55,7 @@ class IndexRepairTest {
         return store.insert(task.id(), "{}", task).task();
     }
 
-    private WorkbenchApi.Page page() {
+    private WorkbenchQueries.Page page() {
         return api.page(new LinkedMultiValueMap<>()).getBody();
     }
 
@@ -114,7 +114,7 @@ class IndexRepairTest {
         }
         // No startup scan, diagnostics or request for the ID to feed the process-local queue.
         for (int i = 0; i < 3; i++) store.recheckIsolated();
-        assertThat(page().rows()).extracting(WorkbenchApi.Summary::id).containsExactly(original.id());
+        assertThat(page().rows()).extracting(WorkbenchQueries.Summary::id).containsExactly(original.id());
         assertThat(page().isolated()).isEqualTo(TaskStore.BATCH_SIZE);
         assertThat(store.checked(original.id())).isEqualTo(original);
     }
@@ -126,7 +126,7 @@ class IndexRepairTest {
         worker.run(null);
         sql.update("UPDATE message_task SET scheduled_at=NULL WHERE task_id='due'");
         var before = page();
-        assertThat(before.rows()).extracting(WorkbenchApi.Summary::id).containsExactly(healthy.id());
+        assertThat(before.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly(healthy.id());
         assertThat(before.all()).isOne();
         assertThat(before.pending()).isOne();
         var params = new LinkedMultiValueMap<String, String>();
@@ -171,7 +171,7 @@ class IndexRepairTest {
         assertThat(api.report(null).getBody().isolated()).isOne();
         delayed.tick();
         var after = page();
-        assertThat(after.rows()).extracting(WorkbenchApi.Summary::status).containsExactly(ON_HOLD);
+        assertThat(after.rows()).extracting(WorkbenchQueries.Summary::status).containsExactly(ON_HOLD);
         assertThat(after.reportToken()).isNotEqualTo(before.reportToken());
         assertThat(api.report(null).getBody().isolated()).isZero();
         assertThat(api.report(null).getBody().total().tasks).isZero();
@@ -183,7 +183,7 @@ class IndexRepairTest {
         Task healthy = save(draft("healthy", "arrival"));
         Task broken = save(draft("broken", "arrival"));
         sql.update("UPDATE message_task SET retry_origin = task_id WHERE task_id = ?", broken.id());
-        assertThat(page().rows()).extracting(WorkbenchApi.Summary::id).containsExactly(healthy.id());
+        assertThat(page().rows()).extracting(WorkbenchQueries.Summary::id).containsExactly(healthy.id());
         assertThat(page().pending()).isOne();
         store.auditProjections(null);
         assertThat(page().pending()).isZero();
@@ -198,7 +198,7 @@ class IndexRepairTest {
                 .apply(REJECT, 2, "核对名单", START, REVIEWER));
         save(rejected.revise("revision", 3, DUE, AUTHOR));
         assertThat(page().rows())
-                .extracting(WorkbenchApi.Summary::sourceTaskId, WorkbenchApi.Summary::revisionOf)
+                .extracting(WorkbenchQueries.Summary::sourceTaskId, WorkbenchQueries.Summary::revisionOf)
                 .containsExactly(tuple(null, rejected.id()),
                         tuple(null, null),
                         tuple(source.id(), null),

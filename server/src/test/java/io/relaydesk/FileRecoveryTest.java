@@ -275,17 +275,17 @@ class FileRecoveryTest {
         try (Connection db = DriverManager.getConnection(url)) {
             ScriptUtils.executeSqlScript(db, new ClassPathResource("schema.sql"));
             TaskStore store = store(db);
-            TaskApi api = new TaskApi(store, Clock.fixed(now, ZoneOffset.UTC));
+            TaskApi api = TestApis.tasks(store, Clock.fixed(now, ZoneOffset.UTC));
             Task original = Task.create("survey", "调研", TemplateCatalog.require("survey"), List.of("demo-010"),
                     now, AUTHOR, Map.of("deadline", "2028-01-03"));
             Task sent = approve(original, now).apply(Action.DISPATCH, 4, "", now, AUTHOR);
             store.insert("survey", "{}", sent);
-            Task first = api.retryDraft(sent.id(), new TaskApi.SourceVersion(sent.version()), headers).getBody();
+            Task first = api.retryDraft(sent.id(), new TaskCommands.SourceVersion(sent.version()), headers).getBody();
             Task scheduled = approve(first, now).schedule(4, due, now, AUTHOR);
             store.replace(scheduled, first.version());
             cancelled = store.replace(scheduled.apply(Action.CANCEL, scheduled.version(), "", now, AUTHOR),
                     scheduled.version());
-            var response = api.reapply(cancelled.id(), new TaskApi.Reapply(cancelled.version(), 1), headers);
+            var response = api.reapply(cancelled.id(), new TaskCommands.Reapply(cancelled.version(), 1), headers);
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
             replacement = response.getBody();
             assertThat(replacement.status()).isEqualTo(DRAFT);
@@ -300,8 +300,8 @@ class FileRecoveryTest {
             TaskStore store = store(db);
             Clock clock = Clock.fixed(Instant.parse("2028-01-04T00:00:00Z"), ZoneOffset.UTC);
             new ScheduledDelivery(store, clock).tick();
-            var replay = new TaskApi(store, clock).reapply(cancelled.id(),
-                    new TaskApi.Reapply(cancelled.version(), cancelled.generation()), headers);
+            var replay = TestApis.tasks(store, clock).reapply(cancelled.id(),
+                    new TaskCommands.Reapply(cancelled.version(), cancelled.generation()), headers);
             assertThat(replay.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(replay.getBody()).isEqualTo(replacement);
             assertThat(store.get(cancelled.id())).isEqualTo(cancelled);

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ChevronRight, CircleCheck, Download, Inbox, Info, RotateCcw } from '@lucide/vue'
 import ChannelIcon from './ChannelIcon.vue'
-import { deliveryReport, outstandingCsv, type Report } from './deliveryReport'
+import { deliveryReport, outstandingCsv, readReport, type Report } from './deliveryReport'
 import { channels, localTime, fetchJson, type Channel, type Task } from './relay'
 
 const props = defineProps<{
@@ -77,13 +77,7 @@ watch([selected, () => props.remote, utcDay], ([channel, remote, day], previous,
       try {
         const { data: result, headers } = await fetchJson<Report>('delivery-report' + (channel === 'ALL' ? '' : '?channel=' + channel))
         if (!current) return
-        if (!result?.total || !result.retry || !result.expired || !Array.isArray(result.channels) ||
-          !Number.isFinite(Date.parse(result.observedAt)) || !Number.isSafeInteger(result.isolated) || result.isolated < 0 ||
-          !Array.isArray(result.unresolved) || result.unresolved.some(row => row.recipients?.length !== row.remaining) ||
-          result.unresolved.reduce((sum, row) => sum + row.remaining, 0) !== result.total.remaining) {
-          throw new Error('投递统计与明细不一致，请刷新核对。')
-        }
-        serverReport.value = result
+        serverReport.value = readReport(result)
         servedToken = headers.get('X-Relay-Report-Token')
         emit('reported', servedToken)
         servedRevision = revision

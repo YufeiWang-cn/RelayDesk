@@ -7,6 +7,12 @@
 先按 [README 的测试与开发](../README.md#测试与开发) 准备环境。浏览器测试使用已打包的 JAR，改动前端或后端后请重新打包。在仓库根目录可以单独运行以下用例。
 
 ```sh
+# 核对启动参数、依赖、端口占用和构建输入变更
+node --test scripts/start.test.mjs
+
+# 从真实 HTTP 请求复验旧库启动顺序，以及按来源读取冲突的查询计划
+mvn -f server/pom.xml "-Dtest=StartupReadinessTest,RetryConflictIndexTest,SnapshotRulesTest" test
+
 # 检查请求体连写两个 JSON 对象时，第一条操作也不会执行
 mvn -f server/pom.xml "-Dtest=TaskApiTest#multipleJsonRootsCannotExecuteEvenTheFirstAction" test
 
@@ -23,6 +29,15 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | [Playwright 与本地服务](../web/playwright.config.ts) | Playwright 启动端口 `18479` 的应用，使用内存 H2。浏览器通过 HTTP 操作本地服务，各渠道均模拟投递。 |
 | 浏览器路由与时钟 | 丢包用例可先用 `route.fetch()` 完成服务端写入，再中断响应。`route.fulfill()` 也可直接提供预设快照。`page.clock` 只推进页面时间，服务端时钟独立运行。 |
 | Java 测试 | MockMvc 在进程内调用 Spring 接口。领域测试传入指定时刻，恢复测试使用独立的临时 H2 文件和可控的 Java 时钟。 |
+
+## 启动和模块边界
+
+| 场景 | 预期结果 | 验证入口 |
+| --- | --- | --- |
+| 旧库正在恢复，前代重试回退至待发送 | 真正的 HTTP 服务在核验前返回 503，核验后异常记录返回 409，仅保留已完成的后代回执。工作台保留明确被拒绝的排期输入。 | [启动验证](../server/src/test/java/io/relaydesk/StartupReadinessTest.java) · [页面确认](../web/e2e/uncertain.spec.ts) |
+| 旧冲突需要补齐索引，或来源已修复 | 按原件编号定位冲突，健康来源的派发不解析无关冲突。修复后同步清除索引。 | [冲突查询](../server/src/test/java/io/relaydesk/RetryConflictIndexTest.java) · [独立校验](../server/src/test/java/io/relaydesk/SnapshotRulesTest.java) |
+| 完整目录和摘要接口发生切换 | 打开一组关联详情不会丢失其他任务，全局统计不会缩小成当前关联记录。 | [工作台状态](../web/e2e/workbenchState.spec.ts) |
+| Java 报表和旧接口浏览器统计 | 用[同一批样例](../server/src/test/resources/delivery-follow-up-cases.json)验证跟进状态和优先级，核对老版本说明及 CSV 结果。 | [Java](../server/src/test/java/io/relaydesk/FollowUpPolicyTest.java) · [浏览器](../web/e2e/followUp.spec.ts) |
 
 ## 草稿与分组
 

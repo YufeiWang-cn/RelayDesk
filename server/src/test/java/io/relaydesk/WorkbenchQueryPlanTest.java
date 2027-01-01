@@ -32,7 +32,7 @@ class WorkbenchQueryPlanTest {
         return jdbc.sql(sql);
     };
     private final TaskStore store = new TaskStore(observed, new ObjectMapper().findAndRegisterModules());
-    private final WorkbenchApi api = new WorkbenchApi(store, observed, Clock.fixed(NOW, ZoneOffset.UTC));
+    private final WorkbenchApi api = TestApis.workbench(store, observed, Clock.fixed(NOW, ZoneOffset.UTC));
 
     @AfterEach
     void shutdown() {
@@ -122,16 +122,16 @@ class WorkbenchQueryPlanTest {
         var sparse = api.page(params).getBody();
         assertThat(sparse.all()).isEqualTo(15001);
         assertThat(sparse.total()).isOne();
-        assertThat(sparse.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t1");
+        assertThat(sparse.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("t1");
         assertScanBound(queries.get(1), 2, 8, 0);
 
         jdbc.sql("UPDATE message_task SET summary_stage='REVIEW' WHERE seq IN (2,4)").update();
         params.set("size", "2");
-        assertThat(api.page(params).getBody().rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t4", "t2");
+        assertThat(api.page(params).getBody().rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("t4", "t2");
         params.set("page", "99");
         var last = api.page(params).getBody();
         assertThat(last.page()).isEqualTo(2);
-        assertThat(last.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t1");
+        assertThat(last.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("t1");
 
         jdbc.sql("""
                 UPDATE message_task SET summary_stage=CASE WHEN MOD(seq,2)=0 THEN 'PENDING' ELSE 'REVIEW' END
@@ -142,7 +142,7 @@ class WorkbenchQueryPlanTest {
         params.set("page", "2");
         var dense = api.page(params).getBody();
         assertThat(dense.total()).isEqualTo(15000);
-        assertThat(dense.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t14999", "t14998");
+        assertThat(dense.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("t14999", "t14998");
         assertScanBound(queries.get(1), 5, 2, 2);
     }
 
@@ -171,7 +171,7 @@ class WorkbenchQueryPlanTest {
     @Test
     void familyAndVersionReadsSeekEachRelationshipInsteadOfScanningUnrelatedTasks() {
         drafts(1500);
-        assertThat(api.familyVersions("t500").getBody()).containsExactly(new WorkbenchApi.FamilyVersion("t500", 1));
+        assertThat(api.familyVersions("t500").getBody()).containsExactly(new WorkbenchQueries.FamilyVersion("t500", 1));
         assertThat(store.family("t500")).extracting(Task::id).containsExactly("t500");
         var related = queries.stream().filter(sql -> sql.contains("UNION SELECT seq")).toList();
         assertThat(related).hasSize(2);
@@ -202,7 +202,7 @@ class WorkbenchQueryPlanTest {
         assertThat(page.isolated()).isOne();
         assertThat(page.pending()).isEqualTo(3);
         assertThat(page.total()).isEqualTo(2);
-        assertThat(page.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t2", "t1");
+        assertThat(page.rows()).extracting(WorkbenchQueries.Summary::id).containsExactly("t2", "t1");
         params.set("q", "t2");
         assertThat(api.page(params).getBody().total()).isOne();
         params.clear();

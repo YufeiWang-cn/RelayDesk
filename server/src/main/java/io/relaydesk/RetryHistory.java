@@ -2,26 +2,25 @@ package io.relaydesk;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.relaydesk.domain.Action;
-import io.relaydesk.domain.Status;
-import io.relaydesk.domain.Task;
+import io.relaydesk.SnapshotIsolation.Peer;
+import io.relaydesk.SnapshotIsolation.Source;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /** Source membership is independent of the workbench projection and includes isolated successors. */
 final class RetryHistory {
     static final String PREFIX = "retry:";
 
-    record Peer(String id, long revision, String snapshot, boolean unavailable) {
-        static Peer read(ResultSet row) throws SQLException {
-            return new Peer(row.getString(1), row.getLong(2), row.getString(3),
-                    row.getString(4) != null || row.getString(5) != null);
-        }
+    static Peer readPeer(ResultSet row) throws SQLException {
+        return new Peer(row.getString(1), row.getLong(2), row.getString(3),
+                row.getString(4) != null || row.getString(5) != null);
     }
 
     private record Legacy(long seq, String key, String snapshot, String sentFor, String hint) {}
@@ -69,11 +68,16 @@ final class RetryHistory {
         return Objects.toString(row.hint(), "");
     }
 
+    Source source(String id) {
+        return jdbc.sql("SELECT snapshot, revision FROM message_task WHERE task_id = ? AND summary_issue IS NULL")
+                .param(id).query((rs, i) -> new Source(rs.getString(1), rs.getLong(2))).optional().orElse(null);
+    }
+
     List<Peer> peers(String source, String exclude) {
         return jdbc.sql("""
                 SELECT task_id, revision, snapshot, summary_issue, retry_sent_for FROM message_task
                 WHERE retry_ref = ? AND task_id <> ?
-                """).params(source, exclude).query((rs, i) -> Peer.read(rs)).list();
+                """).params(source, exclude).query((rs, i) -> readPeer(rs)).list();
     }
 
     boolean alreadyClaimed(String source) {
@@ -84,65 +88,73 @@ final class RetryHistory {
     // A conflicting receipt can name a different original in its payload. The ordinary
     // peer lookup protects the registered original only. Check both before a new write.
     boolean disputed(String source) {
+        if (held(source)) return true;
+        // Each branch seeks a single indexed origin. None reads the snapshot or scans other conflicts.
         return jdbc.sql("""
-                SELECT retry_ref, retry_sent_for, snapshot FROM message_task
-                WHERE summary_issue = 'RETRY_HISTORY_CONFLICT'
-                """).query(rs -> {
-            while (rs.next()) {
-                if (conflictingSources(rs.getString(1), rs.getString(2), rs.getString(3))
-                        .contains(source)) return true;
-            }
-            return false;
-        });
+                SELECT 1 FROM message_task USE INDEX (task_retry_conflict)
+                WHERE retry_conflict_source = ? AND summary_issue = 'RETRY_HISTORY_CONFLICT'
+                UNION ALL SELECT 1 FROM message_task USE INDEX (task_retry_once)
+                WHERE retry_sent_for = ? AND summary_issue = 'RETRY_HISTORY_CONFLICT'
+                UNION ALL SELECT 1 FROM message_task USE INDEX (task_retry_ref)
+                WHERE retry_ref = ? AND summary_issue = 'RETRY_HISTORY_CONFLICT'
+                LIMIT 1
+                """).params(source, source, source).query(Integer.class).optional().isPresent();
+    }
+
+    // Keep only IDs when a database constraint prevents publishing a conflict. Multiple
+    // quarantined receipts may name the same original, so releasing one must preserve the rest.
+    private record Hold(long revision, Set<String> sources) {}
+    private final Map<String, Hold> unindexed = new HashMap<>();
+    private final Map<String, Integer> blocked = new HashMap<>();
+
+    private synchronized boolean held(String source) {
+        return blocked.containsKey(source);
+    }
+
+    synchronized boolean pending(String id) {
+        return unindexed.containsKey(id);
+    }
+
+    synchronized boolean hold(TaskStore.IndexedTask row, String source) {
+        Hold incoming = new Hold(row.indexRevision(), sources(row, source));
+        Hold old = unindexed.get(row.id());
+        if (incoming.equals(old) || old != null && old.revision() > incoming.revision()) return false;
+        release(row);
+        unindexed.put(row.id(), incoming);
+        incoming.sources().forEach(id -> blocked.merge(id, 1, Integer::sum));
+        return true;
+    }
+
+    synchronized void release(TaskStore.IndexedTask row) {
+        Hold hold = unindexed.get(row.id());
+        if (hold == null || hold.revision() > row.indexRevision()) return;
+        unindexed.remove(row.id());
+        hold.sources().forEach(id -> blocked.computeIfPresent(id, (key, n) -> n == 1 ? null : n - 1));
+    }
+
+    private static Set<String> sources(TaskStore.IndexedTask row, String source) {
+        var ids = new LinkedHashSet<String>();
+        if (row.retryRef() != null && !row.retryRef().isBlank()) ids.add(row.retryRef());
+        if (row.sentFor() != null) ids.add(row.sentFor());
+        if (source != null) ids.add(source);
+        return ids;
     }
 
     List<String> relatedIds(TaskStore.IndexedTask row) {
-        var ids = conflictingSources(row.retryRef(), row.sentFor(), row.snapshot());
-        if (ids.isEmpty()) return List.of();
+        var ids = sources(row, snapshotSource(row.snapshot()));
+        if (ids.size() < 2) return List.of();
         // Diagnostics may expose existing database keys only, never raw values from a damaged row.
         return jdbc.sql("SELECT task_id FROM message_task WHERE task_id IN (:ids) ORDER BY seq")
                 .param("ids", ids).query(String.class).list();
     }
 
-    private List<String> conflictingSources(String ref, String sentFor, String snapshot) {
-        var ids = new LinkedHashSet<String>();
-        if (ref != null && !ref.isBlank()) ids.add(ref);
-        if (sentFor != null) ids.add(sentFor);
+    String snapshotSource(String snapshot) {
         try {
             var source = json.readTree(snapshot).path("sourceTaskId").textValue();
-            if (source != null && !source.isBlank() && source.length() <= 40) ids.add(source);
+            return source != null && !source.isBlank() && source.length() <= 40 ? source : null;
         } catch (JsonProcessingException ignored) {
-            // A damaged record can still carry independent application and delivery references.
+            // The application and receipt indexes still identify independently recorded origins.
+            return null;
         }
-        return ids.size() > 1 ? List.copyOf(ids) : List.of();
-    }
-
-    // Only decoded, immutable originals and unsent predecessors are reused. The caller still checks current
-    // membership, quarantine, claims and source on every read. A restore may reuse a revision, so
-    // compare the entire snapshot. Bound both entry count and retained input, including large imports.
-    private record Decoded(String snapshot, Task task) {}
-    private final LinkedHashMap<String, Decoded> decoded = new LinkedHashMap<>(16, 0.75f, true);
-    private int retained;
-
-    synchronized Task find(String id, long revision, String snapshot) {
-        Decoded entry = decoded.get(id);
-        return entry != null && entry.task().version() == revision && entry.snapshot().equals(snapshot)
-                ? entry.task() : null;
-    }
-
-    synchronized void remember(String snapshot, Task task) {
-        if (task.sourceTaskId() == null ? task.status() != Status.COMPLETED : !canPrecede(task)) return;
-        var old = decoded.put(task.id(), new Decoded(snapshot, task));
-        retained += snapshot.length() - (old == null ? 0 : old.snapshot().length());
-        var entries = decoded.values().iterator();
-        while (decoded.size() > 1024 || retained > 4_000_000) {
-            retained -= entries.next().snapshot().length();
-            entries.remove();
-        }
-    }
-
-    static boolean canPrecede(Task task) {
-        return (task.status() == Status.REJECTED || task.status() == Status.CANCELLED)
-                && task.events().stream().noneMatch(event -> event.action() == Action.DISPATCH);
     }
 }

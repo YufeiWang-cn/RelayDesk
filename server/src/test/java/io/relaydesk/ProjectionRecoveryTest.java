@@ -36,7 +36,7 @@ class ProjectionRecoveryTest {
     private final JdbcClient jdbc = JdbcClient.create(db);
     private final TaskStore store = new TaskStore(jdbc, new ObjectMapper().findAndRegisterModules());
     private final ScheduledDelivery worker = new ScheduledDelivery(store, CLOCK);
-    private final WorkbenchApi api = new WorkbenchApi(store, jdbc, CLOCK);
+    private final WorkbenchApi api = TestApis.workbench(store, jdbc, CLOCK);
 
     @AfterEach
     void shutdown() {
@@ -114,7 +114,7 @@ class ProjectionRecoveryTest {
     @Test
     void repairedSnapshotStaysInaccessibleUntilIndexesAreRestoredAcrossAllEndpoints() throws Exception {
         Task source = save(approve(draft("source")).apply(DISPATCH, 4, "", DUE, AUTHOR));
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(api, new TaskApi(store, CLOCK), new ReceiptExport(store))
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(api, TestApis.tasks(store, CLOCK), new ReceiptExport(store))
                 .setControllerAdvice(new ApiErrors()).build();
         sql.update("UPDATE message_task SET snapshot='null' WHERE task_id='source'");
         worker.run(null);

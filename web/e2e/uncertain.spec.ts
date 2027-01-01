@@ -53,6 +53,22 @@ async function prepareSchedule(page: Page, title: string) {
   return { path, open, dialog, submit, refresh, verifyAfterClick }
 }
 
+test('a startup refusal leaves the input ready for an explicit retry', async ({ page }) => {
+  const { path, dialog, submit, refresh, verifyAfterClick } = await prepareSchedule(page, '恢复期间明确拒绝排期')
+  const input = dialog.locator('#schedule-at')
+  const planned = await input.inputValue()
+  await page.route('**' + path + '/schedule', route => route.fulfill({
+    status: 503, json: { code: 'SERVICE_STARTING', message: '正在核对启动数据' },
+  }), { times: 1 })
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('正在核对启动数据')
+  await expect(input).toHaveValue(planned)
+  await expect(submit).toBeEnabled()
+  await expect(refresh).toHaveCount(0)
+  expect((await (await page.request.get(path)).json()).status).toBe('APPROVED')
+  await verifyAfterClick(submit)
+})
+
 test('a lost scheduling response triggers a read without repeating the write', async ({ page }) => {
   const { submit, verifyAfterClick } = await prepareSchedule(page, '排期响应丢失自动核对')
   await verifyAfterClick(submit)

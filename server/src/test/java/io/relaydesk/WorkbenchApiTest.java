@@ -170,7 +170,7 @@ class WorkbenchApiTest {
                 return isolated;
             }
         };
-        var response = new WorkbenchApi(concurrent, jdbc, Clock.fixed(NOW, ZoneOffset.UTC)).report(null);
+        var response = TestApis.workbench(concurrent, jdbc, Clock.fixed(NOW, ZoneOffset.UTC)).report(null);
         assertThat(response.getBody().total().tasks).isZero();
         assertThat(response.getHeaders().getFirst("X-Relay-Report-Token")).isNull();
         assertThat(store.checked(later.id())).isEqualTo(later);

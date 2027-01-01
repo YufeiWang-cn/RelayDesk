@@ -35,7 +35,7 @@ class RetryHistoryTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final TaskStore store = new TaskStore(jdbc, json);
     private final ScheduledDelivery worker = new ScheduledDelivery(store, CLOCK);
-    private final TaskApi api = new TaskApi(store, Clock.fixed(START, ZoneOffset.UTC));
+    private final TaskApi api = TestApis.tasks(store, Clock.fixed(START, ZoneOffset.UTC));
     private final HttpHeaders author = new HttpHeaders();
 
     @AfterEach
@@ -56,13 +56,13 @@ class RetryHistoryTest {
     }
 
     private Task firstPlan(Task source) {
-        Task retry = api.retryDraft(source.id(), new TaskApi.SourceVersion(5L), author).getBody();
+        Task retry = api.retryDraft(source.id(), new TaskCommands.SourceVersion(5L), author).getBody();
         return store.replace(approved(retry).schedule(4, DUE, START, AUTHOR), 1);
     }
 
     private Task successor(Task first) {
         store.replace(first.apply(CANCEL, 5, "", START, AUTHOR), 5);
-        return api.reapply(first.id(), new TaskApi.Reapply(6L, 1), author).getBody();
+        return api.reapply(first.id(), new TaskCommands.Reapply(6L, 1), author).getBody();
     }
 
     private void legacy() {
@@ -116,7 +116,7 @@ class RetryHistoryTest {
             assertThat(store.checked(next.id())).isEqualTo(next);
             assertThat(jdbc.sql("SELECT task_id FROM message_task WHERE retry_sent_for='original'")
                     .query(String.class).single()).isEqualTo(next.id());
-            assertThat(new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody().retry().tasks).isOne();
+            assertThat(TestApis.workbench(store, jdbc, CLOCK).report(null).getBody().retry().tasks).isOne();
         }
     }
 
@@ -137,14 +137,14 @@ class RetryHistoryTest {
         boolean wrongSource = fault.equals("wrong-source");
         assertThat(store.diagnostics().items()).containsExactly(new SnapshotIsolation.Item("retry",
                 RETRY_HISTORY_CONFLICT, wrongSource ? List.of("original", "other") : List.of()));
-        var report = new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody();
+        var report = TestApis.workbench(store, jdbc, CLOCK).report(null).getBody();
         assertThat(report.isolated()).isOne();
         assertThat(report.retry().tasks).isZero();
         assertThat(report.unresolved()).extracting(DeliveryReport.Outstanding::remaining).containsExactly(2, 2);
         assertThat(jdbc.sql("SELECT snapshot FROM message_task WHERE task_id='retry'").query(String.class).single())
                 .isEqualTo(altered.toString());
         if (wrongSource) {
-            assertThatThrownBy(() -> api.retryDraft("other", new TaskApi.SourceVersion(5L), author))
+            assertThatThrownBy(() -> api.retryDraft("other", new TaskCommands.SourceVersion(5L), author))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("重试历史冲突");
             assertThat(jdbc.sql("SELECT COUNT(*) FROM message_task").query(Integer.class).single()).isEqualTo(3);
             firstPlan(source("unrelated"));
@@ -153,7 +153,7 @@ class RetryHistoryTest {
             jdbc.sql("UPDATE message_task SET snapshot=? WHERE task_id='retry'").param(store.write(done)).update();
             store.recheckIsolated();
             assertThat(store.diagnostics().items()).isEmpty();
-            assertThat(api.retryDraft("other", new TaskApi.SourceVersion(5L), author).getStatusCode().value())
+            assertThat(api.retryDraft("other", new TaskCommands.SourceVersion(5L), author).getStatusCode().value())
                     .isEqualTo(201);
         }
     }
@@ -184,17 +184,17 @@ class RetryHistoryTest {
         jdbc.sql("UPDATE message_task SET snapshot=? WHERE task_id=?").params(changed.toString(), prior.id()).update();
         worker.run(null);
         assertThat(store.diagnostics().items()).containsExactly(new SnapshotIsolation.Item(prior.id(), RETRY_SOURCE_MISMATCH));
-        assertThat(new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody().unresolved().get(0).followUp())
+        assertThat(TestApis.workbench(store, jdbc, CLOCK).report(null).getBody().unresolved().get(0).followUp())
                 .isEqualTo("请先核对隔离记录");
-        assertThatThrownBy(() -> api.reapply(prior.id(), new TaskApi.Reapply(6L, 1), author))
+        assertThatThrownBy(() -> api.reapply(prior.id(), new TaskCommands.Reapply(6L, 1), author))
                 .isInstanceOf(SnapshotIsolation.IsolatedTask.class);
         assertThat(jdbc.sql("SELECT COUNT(*) FROM message_task").query(Integer.class).single()).isEqualTo(2);
         jdbc.sql("UPDATE message_task SET snapshot=? WHERE task_id=?").params(store.write(prior), prior.id()).update();
         store.recheckIsolated();
-        var created = api.reapply(prior.id(), new TaskApi.Reapply(6L, 1), author);
+        var created = api.reapply(prior.id(), new TaskCommands.Reapply(6L, 1), author);
         assertThat(created.getStatusCode().value()).isEqualTo(201);
         assertThat(store.checked(created.getBody().id())).isEqualTo(created.getBody());
-        assertThat(api.reapply(prior.id(), new TaskApi.Reapply(6L, 1), author).getBody()).isEqualTo(created.getBody());
+        assertThat(api.reapply(prior.id(), new TaskCommands.Reapply(6L, 1), author).getBody()).isEqualTo(created.getBody());
     }
 
     @Test

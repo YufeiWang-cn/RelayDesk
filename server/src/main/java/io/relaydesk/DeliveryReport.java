@@ -15,9 +15,10 @@ final class DeliveryReport {
     record Ref(String id, String title, Channel channel, String sourceTaskId) {
         Ref(Task t) { this(t.id(), t.title(), t.channel(), t.sourceTaskId()); }
     }
-    record RecipientDelivery(String lastDeliveryId, String followUp) {}
+    record RecipientDelivery(String lastDeliveryId, String followUpCode, String followUp) {}
     record Outstanding(Ref task, int failed, int recovered, int remaining, List<String> recipients,
-                       String lastDeliveryId, String followUp, Map<String, RecipientDelivery> recipientOverrides) {}
+                       String lastDeliveryId, String followUpCode, String followUp,
+                       Map<String, RecipientDelivery> recipientOverrides) {}
     record ExpiredRow(Ref task, int notSent, int blocked) {}
     record Expired(Expiry initial, Expiry retry, List<ExpiredRow> entries) {}
     record Result(Totals total, Collection<Totals> channels, Totals retry, List<Outstanding> unresolved,
@@ -111,6 +112,7 @@ final class DeliveryReport {
         var channels = new EnumMap<Channel, Totals>(Channel.class);
         for (Channel channel : Channel.values()) channels.put(channel, new Totals(channel));
         var total = new Totals(null);
+        var today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         var unresolved = new ArrayList<Outstanding>();
         for (Original original : originals) {
             Ref ref = original.ref();
@@ -124,7 +126,12 @@ final class DeliveryReport {
             total.add(original.delivered(), failed, original.blocked(), restored);
             if (!remaining.isEmpty()) {
                 String last = lastDelivery.getOrDefault(key, ref.id());
-                String advice = isolated > 0 ? "请先核对隔离记录" : followUp(key, original);
+                var attempt = latest.get(key);
+                var policy = new FollowUpPolicy(isolated > 0, lastDelivery.containsKey(key),
+                        attempt == null ? null : attempt.status(),
+                        original.date() != null && LocalDate.parse(original.date()).isBefore(today),
+                        !Receipt.validTargets(original.failures()));
+                var advice = policy.forTask();
                 // A retry can count as a delivery for the task while skipping individual recipients.
                 var overrides = new HashMap<String, RecipientDelivery>();
                 if (lastDelivery.containsKey(key)) {
@@ -133,30 +140,15 @@ final class DeliveryReport {
                     for (String id : remaining) {
                         String actual = attempted.getOrDefault(id, ref.id());
                         if (actual.equals(last)) continue;
-                        String reason = isolated > 0 || attempted.containsKey(id) ? advice
-                                : blocked.contains(id) ? "重试被拦截，未实际投递" : "未参与重试，请核对";
-                        overrides.put(id, new RecipientDelivery(actual, reason));
+                        var reason = policy.forRecipient(attempted.containsKey(id), blocked.contains(id));
+                        overrides.put(id, new RecipientDelivery(actual, reason.code(), reason.label()));
                     }
                 }
-                unresolved.add(new Outstanding(ref, failed, restored, remaining.size(), remaining, last, advice, overrides));
+                unresolved.add(new Outstanding(ref, failed, restored, remaining.size(), remaining, last,
+                        advice.code(), advice.label(), overrides));
             }
         }
         unresolved.sort(Comparator.comparingInt(Outstanding::remaining).reversed());
         return new Result(total, channels.values(), retry, unresolved, expired, isolated, now);
-    }
-
-    private String followUp(Key key, Original original) {
-        if (lastDelivery.containsKey(key)) return "已重试，不能再次投递";
-        Attempt attempt = latest.get(key);
-        if (attempt != null && attempt.status() == Status.COMPLETED) return "重试未实际投递，请核对";
-        String date = original.date();
-        if (date != null && LocalDate.parse(date).isBefore(LocalDate.ofInstant(now, ZoneOffset.UTC))) return "正文已过期";
-        if (!Receipt.validTargets(original.failures())) return "失败名单异常，请核对";
-        if (attempt == null) return "可申请重试";
-        return switch (attempt.status()) {
-            case REJECTED, CANCELLED -> "可重新申请";
-            case EXPIRED -> "重试已过期";
-            default -> "已有重试申请";
-        };
     }
 }

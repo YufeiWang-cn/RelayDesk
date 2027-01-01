@@ -70,6 +70,7 @@ test('crossing midnight refreshes retry eligibility without a task write', async
     const result = await response.json()
     const row = result.unresolved.find((entry: { task: Task }) => entry.task.id === 'RD-1006')
     row.followUp = ++reads === 1 ? '可申请重试' : '正文已过期'
+    row.followUpCode = reads === 1 ? 'CAN_RETRY' : 'CONTENT_EXPIRED'
     await route.fulfill({ response, json: result })
   })
   await page.goto('/')

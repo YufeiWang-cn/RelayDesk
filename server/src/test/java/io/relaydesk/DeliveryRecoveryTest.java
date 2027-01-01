@@ -128,7 +128,7 @@ class DeliveryRecoveryTest {
         worker.tick();
         var headers = new HttpHeaders();
         headers.set("X-Relay-Actor", "AUTHOR");
-        assertThatThrownBy(() -> new TaskApi(store, CLOCK).act("manual", new TaskApi.ChangeTask(DISPATCH, 4L, null), headers))
+        assertThatThrownBy(() -> TestApis.tasks(store, CLOCK).act("manual", new TaskApi.ChangeTask(DISPATCH, 4L, null), headers))
                 .isInstanceOf(SnapshotIsolation.IsolatedTask.class);
         assertThat(store.diagnostics().items()).containsExactlyInAnyOrder(
                 new SnapshotIsolation.Item("manual", BLOCKED_RECIPIENT_MISMATCH),

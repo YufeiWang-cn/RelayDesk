@@ -9,6 +9,7 @@ import { findApplication, type Application, type DerivedWrite } from './unverifi
 import { contentDate, delayLimit, expiresAt, policySummary, scheduleWindow } from './deliveryPolicy'
 import { localInput, localScheduleChoices, offsetSuffix, utcOffset } from './localSchedule'
 import Panel from './Panel.vue'
+import type { FamilyRead } from './workbench'
 import ReceiptExport from './ReceiptExport.vue'
 import DeliveryReceipt from './DeliveryReceipt.vue'
 import RevisionComparison from './RevisionComparison.vue'
@@ -19,15 +20,15 @@ import {
 
 const props = defineProps<{
   externalUpdate: boolean, remote: boolean, linkError?: string, storageUnavailable: boolean, pendingSince?: number
-  readFamily: (id: string, version: number) => Promise<Task[]>
+  readFamily: (id: string, version: number) => Promise<FamilyRead>
   pendingApplication?: Application
   task: Task, sourceTask?: Task, retryTask?: Task, templates: Template[], loading: boolean, loadError: string
   previousVersion?: Task, revisionTask?: Task, attempts: Task[], unverified: boolean
 }>()
 const emit = defineEmits<{
-  changed: [task: Task], created: [task: Task, family?: Task[]], open: [id: string], uncertain: [task: Task],
+  changed: [task: Task], created: [task: Task, family?: FamilyRead], open: [id: string], uncertain: [task: Task],
   writing: [task?: Task, action?: boolean | DerivedWrite], retryLink: [], applicationSaved: [task: Task],
-  checkedApplication: [id: string, family: Task[]],
+  checkedApplication: [id: string, family: FamilyRead],
   edit: [], close: [], conflict: [],
 }>()
 type Operation = Action | DerivedWrite
@@ -244,7 +245,7 @@ async function reconcile(acceptCurrent = false) {
     if (pending) {
       const { id, version } = props.task
       const family = await props.readFamily(id, version)
-      const saved = findApplication(id, pending, family)
+      const saved = findApplication(id, pending, family.members)
       if (!saved && !acceptCurrent) {
         observedSameVersion.value = true
         error.value = '暂未查到关联申请，原请求仍可能生效。'
@@ -294,7 +295,7 @@ async function loadApplication() {
     let target = saved
     for (let attempt = 0; attempt < 2; attempt++) {
       const family = await props.readFamily(target.id, target.version)
-      const latest = applications(family, field, saved[field]!).at(-1)
+      const latest = applications(family.members, field, saved[field]!).at(-1)
       if (!latest || generation(latest) < generation(target)) break
       if (latest.id === target.id) {
         emit('created', latest, family)

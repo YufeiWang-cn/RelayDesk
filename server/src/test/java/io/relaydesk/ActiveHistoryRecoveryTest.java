@@ -185,7 +185,7 @@ class ActiveHistoryRecoveryTest {
         worker.tick();
         store.auditProjections(null);
         store.recheckIsolated();
-        var page = new WorkbenchApi(store, jdbc, CLOCK).page(new LinkedMultiValueMap<>()).getBody();
+        var page = TestApis.workbench(store, jdbc, CLOCK).page(new LinkedMultiValueMap<>()).getBody();
         assertThat(page.pending()).isZero();
         assertThat(page.isolated()).isEqualTo(2);
         assertThat(worker.snapshot().dispatched()).isZero();
@@ -244,7 +244,7 @@ class ActiveHistoryRecoveryTest {
         worker.tick();
         assertThat(store.diagnostics().items()).containsExactly(new SnapshotIsolation.Item(plan.id(), RETRY_HISTORY_CONFLICT));
         assertThat(store.checked(completed.id())).isEqualTo(completed);
-        var report = new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody();
+        var report = TestApis.workbench(store, jdbc, CLOCK).report(null).getBody();
         assertThat(report.retry().tasks).isOne();
         assertThat(report.retry().attempted).isEqualTo(2);
         assertThat(worker.snapshot().dispatched()).isZero();
@@ -346,7 +346,7 @@ class ActiveHistoryRecoveryTest {
             }
         };
         var client = JdbcClient.create(counted);
-        var report = new WorkbenchApi(new TaskStore(client, json), client, CLOCK).report(null).getBody();
+        var report = TestApis.workbench(new TaskStore(client, json), client, CLOCK).report(null).getBody();
         assertThat(report.total().tasks).isEqualTo(20);
         assertThat(report.isolated()).isZero();
         assertThat(reads).hasValue(1);

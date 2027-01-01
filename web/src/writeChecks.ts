@@ -77,5 +77,18 @@ export function useWriteChecks(
       }).finally(() => checks.delete(app.origin))
     }
   }
-  return { checkApplications, verifyApplications, verifyRow }
+  function verifySnapshots(snapshots: Task[]) {
+    checkApplications(snapshots)
+    for (const [key, prior] of unverified.value) {
+      if (prior.application) continue
+      const fresh = snapshots.find(t => t.id === key)
+      if (fresh && fresh.version > prior.version) {
+        updates.publish(fresh)
+        verified(key)
+      }
+    }
+    snapshots.forEach(updates.acknowledge)
+  }
+
+  return { checkApplications, verifyApplications, verifyRow, verifySnapshots }
 }

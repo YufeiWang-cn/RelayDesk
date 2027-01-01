@@ -125,7 +125,12 @@ export class ApiError extends Error {
     this.status = status
     this.code = code
   }
+  get starting() {
+    return this.status === 503 && this.code === 'SERVICE_STARTING'
+  }
   get uncertainWrite() {
+    // The startup gate rejects this request before it reaches any write operation.
+    if (this.starting) return false
     return this.status === 0 || this.status === 408 || this.status >= 500 || (this.status >= 200 && this.status < 300)
   }
 }

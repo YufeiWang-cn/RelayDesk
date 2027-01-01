@@ -2,7 +2,10 @@ package io.relaydesk;
 
 import io.relaydesk.domain.Actor;
 import java.util.NoSuchElementException;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.*;
 
@@ -28,12 +31,19 @@ class ApiErrors {
         return new Problem("请求内容或字段类型有误");
     }
 
-    record IsolatedProblem(String message, String code) {}
+    record CodedProblem(String message, String code) {}
+
+    @ExceptionHandler(StartupReadiness.Starting.class)
+    ResponseEntity<CodedProblem> starting() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .cacheControl(CacheControl.noStore()).header(HttpHeaders.RETRY_AFTER, "2")
+                .body(new CodedProblem("正在核对启动数据，完成后请刷新再试。", "SERVICE_STARTING"));
+    }
 
     @ExceptionHandler(SnapshotIsolation.IsolatedTask.class)
     @ResponseStatus(HttpStatus.CONFLICT)
-    IsolatedProblem isolated(SnapshotIsolation.IsolatedTask e) {
-        return new IsolatedProblem(e.getMessage(), "TASK_ISOLATED");
+    CodedProblem isolated(SnapshotIsolation.IsolatedTask e) {
+        return new CodedProblem(e.getMessage(), "TASK_ISOLATED");
     }
 
     @ExceptionHandler(IllegalStateException.class)

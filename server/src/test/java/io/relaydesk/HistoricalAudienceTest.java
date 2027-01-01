@@ -161,8 +161,8 @@ class HistoricalAudienceTest {
         worker.run(null);
         var headers = new HttpHeaders();
         headers.set("X-Relay-Actor", "AUTHOR");
-        var api = new TaskApi(store, CLOCK);
-        assertThatIllegalStateException().isThrownBy(() -> api.retryDraft("original", new TaskApi.SourceVersion(5L), headers))
+        var api = TestApis.tasks(store, CLOCK);
+        assertThatIllegalStateException().isThrownBy(() -> api.retryDraft("original", new TaskCommands.SourceVersion(5L), headers))
                 .withMessageContaining("失败名单");
         Task cancelled = done.retryDraft("cancelled", 5, START, AUTHOR).apply(CANCEL, 1, "", START, AUTHOR);
         assertThatIllegalStateException().isThrownBy(() -> cancelled.reapply("next", store.checked("original"), 2, 1, START, AUTHOR))
@@ -170,7 +170,7 @@ class HistoricalAudienceTest {
         assertThat(store.list()).hasSize(1);
         assertThat(store.checked("original").status()).isEqualTo(COMPLETED);
         assertUnchanged(done, saved);
-        var report = new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody();
+        var report = TestApis.workbench(store, jdbc, CLOCK).report(null).getBody();
         assertThat(report.unresolved().get(0).followUp()).isEqualTo("失败名单异常，请核对");
     }
 
@@ -182,7 +182,7 @@ class HistoricalAudienceTest {
         var saved = withReceipts(retry, List.of(new Receipt("demo-013", BLOCKED)));
         save(retry, saved);
         worker.run(null);
-        var report = new WorkbenchApi(store, jdbc, CLOCK).report(null).getBody();
+        var report = TestApis.workbench(store, jdbc, CLOCK).report(null).getBody();
         assertThat(report.retry().attempted).isZero();
         assertThat(report.total().remaining).isOne();
         assertThat(report.unresolved().get(0).lastDeliveryId()).isEqualTo(first.id());
@@ -215,7 +215,7 @@ class HistoricalAudienceTest {
         assertThat(remaining.lastDeliveryId()).isEqualTo("retry");
         assertThat(remaining.recipients()).containsExactly("demo-013");
         assertThat(remaining.recipientOverrides()).containsEntry("demo-013",
-                new DeliveryReport.RecipientDelivery("first", "重试被拦截，未实际投递"));
+                new DeliveryReport.RecipientDelivery("first", "RECIPIENT_BLOCKED", "重试被拦截，未实际投递"));
     }
 
     @Test
@@ -234,6 +234,6 @@ class HistoricalAudienceTest {
         assertThat(summary.unresolved().get(0).lastDeliveryId()).isEqualTo("retry");
         assertThat(summary.unresolved().get(0).recipients()).containsExactly("demo-013", "demo-020");
         assertThat(summary.unresolved().get(0).recipientOverrides()).hasSize(1)
-                .containsEntry("demo-013", new DeliveryReport.RecipientDelivery("first", "重试被拦截，未实际投递"));
+                .containsEntry("demo-013", new DeliveryReport.RecipientDelivery("first", "RECIPIENT_BLOCKED", "重试被拦截，未实际投递"));
     }
 }

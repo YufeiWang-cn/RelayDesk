@@ -3,7 +3,7 @@ package io.relaydesk;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.relaydesk.RetryHistory.Peer;
+import io.relaydesk.domain.Action;
 import io.relaydesk.domain.ReceiptStatus;
 import io.relaydesk.domain.Status;
 import io.relaydesk.domain.Task;
@@ -11,14 +11,11 @@ import io.relaydesk.domain.Template;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
-import java.util.Set;
 import java.util.regex.Pattern;
-import org.springframework.jdbc.core.simple.JdbcClient;
 
-/** Retain only database keys. Diagnostics never expose the offending JSON or parser messages. */
+/** Validates the supplied snapshot and its evidence. No database or scheduler access. */
 final class SnapshotIsolation {
     enum Code {
         UNREADABLE_SNAPSHOT, ID_MISMATCH, VERSION_MISMATCH, INVALID_ORIGIN, PROJECTION_FAILED,
@@ -40,6 +37,8 @@ final class SnapshotIsolation {
             return snapshot == null ? null : new Source(snapshot, revision);
         }
     }
+    record Peer(String id, long revision, String snapshot, boolean unavailable) {}
+    record RetryFacts(String retryRef, String sentFor, Source source, List<Peer> peers, boolean claimed) {}
 
     static final class IsolatedTask extends IllegalStateException {
         IsolatedTask() {
@@ -55,78 +54,43 @@ final class SnapshotIsolation {
     }
 
     private final ObjectMapper json;
-    private final JdbcClient jdbc;
-    private final RetryHistory history;
-    private final Set<String> pending = new LinkedHashSet<>();
 
-    SnapshotIsolation(ObjectMapper json, JdbcClient jdbc, RetryHistory history) {
+    SnapshotIsolation(ObjectMapper json) {
         this.json = json;
-        this.jdbc = jdbc;
-        this.history = history;
     }
 
-    Check read(TaskStore.IndexedTask row) {
-        // A readable snapshot alone cannot release a row hidden from the workbench and its report.
-        if (row.issue() != null) {
-            remember(row.id());
-            return new Check(null, Code.PROJECTION_FAILED);
-        }
-        return forRepair(row);
-    }
-
-    Check forRepair(TaskStore.IndexedTask row) {
-        Check result = inspect(row);
-        // Keep both timer and summary repairs queued until the conditional write succeeds.
-        if (result.error() != null || row.issue() != null ||
-                !Objects.equals(row.due() == null ? null : row.due().toInstant(), result.task().nextCheckAt()) ||
-                !TaskStore.Projection.of(result.task()).equals(row.projection())) {
-            remember(row.id());
-        }
-        return result;
-    }
-
-    Check inspect(TaskStore.IndexedTask row) {
-        Check result = inspectSnapshot(row.id(), row.revision(), row.snapshot());
-        if (result.error() != null) return result;
-        Task task = result.task();
+    Check inspect(Task task, RetryFacts facts) {
+        Check result = new Check(task, null);
         String sourceId = task.sourceTaskId();
-        if (row.sentFor() != null && (task.status() != Status.COMPLETED || !row.sentFor().equals(sourceId))) {
+        if (facts.sentFor() != null && (task.status() != Status.COMPLETED || !facts.sentFor().equals(sourceId))) {
             return new Check(null, Code.RETRY_HISTORY_CONFLICT);
         }
-        boolean referenceMismatch = row.retryRef() != null && !row.retryRef().isEmpty()
-                && !row.retryRef().equals(sourceId);
+        boolean referenceMismatch = facts.retryRef() != null && !facts.retryRef().isEmpty()
+                && !facts.retryRef().equals(sourceId);
         if (sourceId == null || task.status() == Status.COMPLETED || task.status() == Status.EXPIRED) {
-            if (referenceMismatch || (sourceId != null && task.status() == Status.COMPLETED
-                    && row.sentFor() == null && history.alreadyClaimed(sourceId))) {
+            if (referenceMismatch || facts.claimed()) {
                 return new Check(null, Code.RETRY_HISTORY_CONFLICT);
             }
             return result;
         }
 
-        // A pre-upgrade or damaged index might not point to the source named in the snapshot.
-        // Only in that case look up the actual ID separately. Inspect one level, even for cyclic records.
-        Source source = sourceId.equals(row.retryRef()) ? row.source()
-                : jdbc.sql("SELECT snapshot, revision FROM message_task WHERE task_id = ? AND summary_issue IS NULL")
-                        .param(sourceId).query((rs, i) -> new Source(rs.getString(1), rs.getLong(2)))
-                        .optional().orElse(null);
+        Source source = facts.source();
         if (source == null) {
             if (task.status().isTerminal() && !referenceMismatch) return result;
             return new Check(null, Code.RETRY_SOURCE_UNAVAILABLE);
         }
-        Check original = inspectSnapshot(sourceId, source.revision(), source.snapshot());
+        Check original = decode(sourceId, source.revision(), source.snapshot());
         if (original.error() != null) return new Check(null, Code.RETRY_SOURCE_UNAVAILABLE);
         if (referenceMismatch || !task.matchesRetrySource(original.task())) return new Check(null, Code.RETRY_SOURCE_MISMATCH);
         if (task.status().isTerminal()) {
-            return RetryHistory.canPrecede(task) ? result : new Check(null, Code.RETRY_HISTORY_CONFLICT);
+            return canPrecede(task) ? result : new Check(null, Code.RETRY_HISTORY_CONFLICT);
         }
-        List<Peer> peers = row.peers() != null ? row.peers() : history.peers(sourceId, task.id());
-        if (!latestUnsentRetry(task, peers, original.task())) return new Check(null, Code.RETRY_HISTORY_CONFLICT);
+        if (!latestUnsentRetry(task, facts.peers(), original.task())) return new Check(null, Code.RETRY_HISTORY_CONFLICT);
         return result;
     }
 
-    boolean canInsertRetry(Task task, Task source) {
-        return task.matchesRetrySource(source) && !history.disputed(source.id()) &&
-                latestUnsentRetry(task, history.peers(source.id(), task.id()), source);
+    boolean canInsertRetry(Task task, Task source, List<Peer> peers) {
+        return task.matchesRetrySource(source) && latestUnsentRetry(task, peers, source);
     }
 
     // No ordering by database insertion time. Every peer must belong to this exact predecessor chain.
@@ -136,10 +100,10 @@ final class SnapshotIsolation {
         var history = new HashMap<String, Task>();
         for (Peer peer : peers) {
             if (peer.unavailable()) return false;
-            var previous = inspectSnapshot(peer.id(), peer.revision(), peer.snapshot());
+            var previous = decode(peer.id(), peer.revision(), peer.snapshot());
             if (previous.error() != null) return false;
             Task prior = previous.task();
-            if (!RetryHistory.canPrecede(prior) || !prior.matchesRetrySource(source)) return false;
+            if (!canPrecede(prior) || !prior.matchesRetrySource(source)) return false;
             history.put(prior.id(), prior);
         }
         while (task.generation() > 1) {
@@ -150,8 +114,8 @@ final class SnapshotIsolation {
         return true;
     }
 
-    private Check inspectSnapshot(String id, long revision, String snapshot) {
-        Task cached = history.find(id, revision, snapshot);
+    Check decode(String id, long revision, String snapshot) {
+        Task cached = find(id, revision, snapshot);
         if (cached != null) return new Check(cached, null);
         Task task;
         try {
@@ -174,7 +138,7 @@ final class SnapshotIsolation {
         if (id.equals(task.revisionOf())) return new Check(null, Code.INVALID_ORIGIN);
         if (id.equals(task.sourceTaskId())) return new Check(null, Code.RETRY_SOURCE_MISMATCH);
         if (revision != task.version()) return new Check(task, Code.VERSION_MISMATCH);
-        history.remember(snapshot, task);
+        remember(snapshot, task);
         return new Check(task, null);
     }
 
@@ -223,23 +187,32 @@ final class SnapshotIsolation {
         return null;
     }
 
-    synchronized void remember(String id) {
-        pending.add(id);
+    // Only decoded, immutable originals and unsent predecessors are reused. The caller still checks current
+    // membership, quarantine, claims and source on every read. A restore may reuse a revision, so
+    // compare the entire snapshot. Bound both entry count and retained input, including large imports.
+    private record Decoded(String snapshot, Task task) {}
+    private final LinkedHashMap<String, Decoded> decoded = new LinkedHashMap<>(16, 0.75f, true);
+    private int retained;
+
+    private synchronized Task find(String id, long revision, String snapshot) {
+        Decoded entry = decoded.get(id);
+        return entry != null && entry.task().version() == revision && entry.snapshot().equals(snapshot)
+                ? entry.task() : null;
     }
 
-    synchronized List<String> knownIds() {
-        return List.copyOf(pending);
+    private synchronized void remember(String snapshot, Task task) {
+        if (task.sourceTaskId() == null ? task.status() != Status.COMPLETED : !canPrecede(task)) return;
+        var old = decoded.put(task.id(), new Decoded(snapshot, task));
+        retained += snapshot.length() - (old == null ? 0 : old.snapshot().length());
+        var entries = decoded.values().iterator();
+        while (decoded.size() > 1024 || retained > 4_000_000) {
+            retained -= entries.next().snapshot().length();
+            entries.remove();
+        }
     }
 
-    // Rotate even when an entire batch stays unreadable. A failing query never drops an ID.
-    synchronized List<String> nextBatch(int limit) {
-        var ids = pending.stream().limit(limit).toList();
-        ids.forEach(pending::remove);
-        pending.addAll(ids);
-        return ids;
-    }
-
-    synchronized void restored(String id) {
-        pending.remove(id);
+    private static boolean canPrecede(Task task) {
+        return (task.status() == Status.REJECTED || task.status() == Status.CANCELLED)
+                && task.events().stream().noneMatch(event -> event.action() == Action.DISPATCH);
     }
 }

@@ -31,6 +31,8 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Check the local launcher
+        run: node --test scripts/start.test.mjs
       - name: Type-check and build the console
         run: |
           npm --prefix web ci
@@ -42,3 +44,33 @@ jobs:
         run: |
           npx playwright install --with-deps chromium --only-shell
           npm run test:e2e
+
+  windows-launcher:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: server/pom.xml
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build from a clean checkout with the Windows launcher
+        shell: cmd
+        run: call start.cmd --build-only
+      - name: Check that the verified JAR is reused
+        shell: pwsh
+        run: |
+          $marker = 'server/target/.relaydesk-launch'
+          $before = (Get-Item -Force $marker).LastWriteTimeUtc
+          & .\start.cmd --build-only
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Item -Force $marker).LastWriteTimeUtc -ne $before) { throw 'Unexpected rebuild' }
