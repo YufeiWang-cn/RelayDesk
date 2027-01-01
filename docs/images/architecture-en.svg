@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="486" viewBox="0 0 1140 486" xml:lang="en" role="img" aria-labelledby="title description">
+  <title id="title">RelayDesk architecture on a single computer</title>
+  <desc id="description">The Vue console runs in a browser and calls the same Spring Boot application over HTTP. The API and scheduler share domain rules written in plain Java and a JDBC storage layer. A local H2 database stores task snapshots and recipient groups in separate tables.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto-start-reverse">
+      <path d="M1 1L7 4 1 7" fill="none" stroke="#9698ed" stroke-width="1.5" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #c1cae5; font-size: 17px }
+      .name { font-weight: 650; font-size: 22px; fill: #fff }
+      .key { font-size: 16px; font-weight: 600; fill: #b6b5ff; letter-spacing: 1.5px }
+      .code { font: 16px Consolas,monospace; fill: #9ee5d5 }
+      .line { fill: none; stroke: #9698ed; stroke-width: 2; marker-end: url(#arrow) }
+      .both { marker-start: url(#arrow) }
+      .icon { fill: none; stroke: #aeafff; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+    </style>
+  </defs>
+
+  <rect width="1140" height="486" rx="20" fill="#141b39"/>
+  <rect x="306" y="23" width="810" height="440" rx="18" fill="#1d2649" stroke="#525c93" stroke-width="1.4"/>
+  <text class="key" x="331" y="58">SPRING BOOT · ONE EXECUTABLE JAR</text>
+  <text x="1092" y="58" text-anchor="end">The web console and API share one origin</text>
+
+  <!-- The browser requests summaries, related tasks and channel reports on demand. -->
+  <g transform="translate(24 79)">
+    <rect width="209" height="359" rx="14" fill="#252e59" stroke="#5b639e"/>
+    <g class="icon" transform="translate(24 24)">
+      <rect width="32" height="25" rx="4"/>
+      <path d="M1 8H31M6 4H7M11 4H12M8 16H24"/>
+    </g>
+    <text class="name" x="22" y="86">Web console</text>
+    <text class="code" x="22" y="116">Vue 3</text>
+    <text class="code" x="22" y="140">TypeScript</text>
+    <path d="M22 168H186" stroke="#4f5c8d"/>
+    <text x="22" y="193">Prepare messages</text>
+    <text x="22" y="214">and recipient lists</text>
+    <text x="22" y="246">Switch demo roles</text>
+    <text x="22" y="278">Look up tasks</text>
+    <text x="22" y="299">and receipts</text>
+    <text x="22" y="331">Filter by channel</text>
+  </g>
+  <path class="line both" d="M240 146H324"/>
+  <text text-anchor="middle" x="282" y="131">HTTP</text>
+  <text class="code" text-anchor="middle" x="282" y="175">/api</text>
+
+  <!-- The API and scheduler share the same domain rules and versioned writes. -->
+  <rect x="331" y="79" width="366" height="123" rx="13" fill="#302e65" stroke="#6863bf"/>
+  <text class="name" x="353" y="115">HTTP API</text>
+  <text x="353" y="141">Page through task summaries</text>
+  <text x="353" y="164">Get task details and delivery stats</text>
+  <text x="353" y="187">Parse demo roles and request IDs</text>
+  <rect x="725" y="79" width="366" height="123" rx="13" fill="#302e65" stroke="#6863bf"/>
+  <text class="name" x="747" y="115">Scheduler</text>
+  <text class="code" x="1067" y="115" text-anchor="end">ScheduledDelivery</text>
+  <text x="747" y="141">Check summaries and schedules</text>
+  <text x="747" y="164">in batches and process due tasks</text>
+  <text x="747" y="187">Check the time for each task</text>
+  <path class="line" d="M514 203V237"/>
+  <path class="line" d="M908 203V237"/>
+
+  <rect x="331" y="244" width="760" height="110" rx="13" fill="#263359" stroke="#566a9b"/>
+  <path d="M711 262V336" stroke="#52658e"/>
+  <text class="name" x="353" y="279">Domain rules</text>
+  <text class="code" x="670" y="278" text-anchor="end">Java 17</text>
+  <text x="353" y="301">Task transitions and role permissions</text>
+  <text x="353" y="322">Delay limits and missed schedules</text>
+  <text x="353" y="343">Mock receipts by channel and demo ID</text>
+  <text class="name" x="747" y="279">Snapshot storage</text>
+  <text class="code" x="1067" y="278" text-anchor="end">JDBC</text>
+  <text x="747" y="301">Deduplicate requests by ID</text>
+  <text x="747" y="322">Check versions and sync summaries</text>
+  <text x="747" y="343">Maintain recipient groups separately</text>
+  <path class="line both" d="M908 361V389"/>
+
+  <rect x="331" y="396" width="760" height="47" rx="11" fill="#144147" stroke="#389181"/>
+  <g transform="translate(353 406)" class="icon" style="stroke:#8ce5ce">
+    <ellipse cx="12" cy="5" rx="11" ry="4"/>
+    <path d="M1 5V21C1 27 23 27 23 21V5M1 13C1 19 23 19 23 13"/>
+  </g>
+  <text x="393" y="426" style="fill:#b8f5e4;font-weight:650">Local H2 database file</text>
+  <text class="code" x="1067" y="426" text-anchor="end">message_task  /  recipient_group</text>
+</svg>

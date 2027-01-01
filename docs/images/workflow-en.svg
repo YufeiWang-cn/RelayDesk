@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="542" viewBox="0 0 1140 542" lang="en" role="img" aria-labelledby="title description">
+  <title id="title">RelayDesk task workflow</title>
+  <desc id="description">After two approvals, the author can send the task immediately or schedule it. Either reviewer can reject a task. Once the original task is complete, the author can create a retry draft for failed deliveries only. Both revisions and retries require two new approvals. The rules below explain cancellation, holds and expiry.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M1 1L7 4 1 7" fill="none" stroke="#6565cf" stroke-width="1.5" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill: #202b49; text-anchor: middle; font-size: 17px }
+      .name { font-weight: 700; font-size: 18px }
+      .code { font: 16px Consolas,monospace; fill: #64708a; letter-spacing: 1px }
+      .action { fill: #4a4b9d; font-size: 16px }
+      .steps .action { font-size: 13px }
+      .branch { font-size: 14px }
+      .route { fill: none; stroke: #6565cf; stroke-width: 2.2; marker-end: url(#arrow); stroke-linejoin: round }
+      .new { stroke-dasharray: 6 6 }
+      .rule text { text-anchor: start; fill: #48566f; font-size: 15px }
+      .rule .name { fill: #202b49; font-size: 20px }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1138" height="540" rx="20" fill="#f7f8ff" stroke="#e0e4f2"/>
+  <!-- Dashed routes create independent tasks. -->
+  <path class="route new" d="M1026 97V53Q1026 39 1012 39H128Q114 39 114 53V91"/>
+  <rect x="290" y="20" width="560" height="38" rx="19" fill="#eaeaff"/>
+  <text class="action" x="570" y="45">Retry failed deliveries only · New draft, both reviews required</text>
+
+  <g fill="#fff" stroke="#cdd3e9" stroke-width="1.5">
+    <rect x="32" y="97" width="164" height="82" rx="14"/>
+    <rect x="260" y="97" width="164" height="82" rx="14"/>
+    <rect x="488" y="97" width="164" height="82" rx="14"/>
+    <rect x="716" y="97" width="164" height="82" rx="14" fill="#ebebff" stroke="#9592f0"/>
+    <rect x="944" y="97" width="164" height="82" rx="14" fill="#e0f9f1" stroke="#73cbb4"/>
+  </g>
+  <g class="route">
+    <path d="M201 138H253"/>
+    <path d="M429 138H481"/>
+    <path d="M657 138H709"/>
+    <path d="M885 138H937"/>
+  </g>
+  <g class="steps">
+    <text class="action" x="228" y="124">Submit</text>
+    <text class="action" x="456" y="124">Approve</text>
+    <text class="action" x="684" y="124">Approve</text>
+    <text class="action" x="912" y="124">Manual</text>
+  </g>
+  <text class="name" x="114" y="132">Draft</text>
+  <text class="code" x="114" y="160">DRAFT</text>
+  <text class="name" x="342" y="132">Pending review</text>
+  <text class="code" x="342" y="160">PENDING</text>
+  <text class="name" x="570" y="132">Final review</text>
+  <text class="code" x="570" y="160">REVIEW</text>
+  <text class="name" x="798" y="132" style="fill:#4443bc">Ready to send</text>
+  <text class="code" x="798" y="160">APPROVED</text>
+  <text class="name" x="1026" y="132" style="fill:#08735e">Completed</text>
+  <text class="code" x="1026" y="160">COMPLETED</text>
+
+  <!-- Either review can reject. A revision leaves the rejected record untouched. -->
+  <path class="route" d="M342 181V278"/>
+  <path d="M570 180V220Q570 232 558 232H342" fill="none" stroke="#6565cf" stroke-width="2.2"/>
+  <circle cx="342" cy="232" r="4" fill="#6565cf"/>
+  <text class="action" x="456" y="221">Reject with a reason</text>
+  <rect x="260" y="284" width="164" height="82" rx="14" fill="#ffebee" stroke="#eca9af" stroke-width="1.5"/>
+  <text class="name" x="342" y="319" style="fill:#a43950">Rejected</text>
+  <text class="code" x="342" y="347">REJECTED</text>
+  <path class="route new" d="M259 325H128Q114 325 114 311V185"/>
+  <text class="action branch" x="187" y="312">Revise or reapply</text>
+
+  <path class="route" d="M755 181V278"/>
+  <path class="route" d="M841 282V185"/>
+  <text class="action" x="709" y="240">Schedule</text>
+  <text class="action" x="902" y="240">Unschedule</text>
+  <rect x="716" y="284" width="164" height="82" rx="14" fill="#fff" stroke="#cdd3e9" stroke-width="1.5"/>
+  <text class="name" x="798" y="319">Scheduled</text>
+  <text class="code" x="798" y="347">SCHEDULED</text>
+  <path class="route" d="M881 325H1012Q1026 325 1026 311V185"/>
+  <text class="action branch" x="953" y="312">Auto-send when due</text>
+
+  <rect x="20" y="399" width="1100" height="125" rx="14" fill="#fff" stroke="#e0e4f2"/>
+  <path d="M365 419V504M744 419V504" stroke="#e0e4f2" stroke-width="1.5"/>
+  <g class="rule">
+    <circle cx="50" cy="432" r="6" fill="#8290b0"/>
+    <text class="name" x="67" y="439">Cancelled</text>
+    <text x="44" y="464">The author or an admin can cancel</text>
+    <text x="44" y="485">an active task. Delivery stops and</text>
+    <text x="44" y="506">the original record stays on file.</text>
+    <circle cx="396" cy="432" r="6" fill="#dc8b24"/>
+    <text class="name" x="413" y="439">On hold</text>
+    <text x="390" y="464">HOLD pauses delivery after the delay</text>
+    <text x="390" y="485">limit. Only the author can release</text>
+    <text x="390" y="506">the task and return it to Ready to send.</text>
+    <circle cx="775" cy="432" r="6" fill="#d6536e"/>
+    <text class="name" x="792" y="439">Expired</text>
+    <text x="769" y="464">Delivery stops if content expires after</text>
+    <text x="769" y="485">submission or a delay triggers EXPIRE.</text>
+    <text x="769" y="506">You can export unsent entries separately.</text>
+  </g>
+</svg>
