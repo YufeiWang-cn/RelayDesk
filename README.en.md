@@ -219,7 +219,7 @@ npx playwright install chromium --only-shell
 npm run test:e2e
 ```
 
-The browser tests use the packaged JAR with a separate in-memory database on port 18479. [GitHub Actions](.github/workflows/verify.yml) runs the full suite on Linux and exercises the platform launchers. To run a verified build directly from the project root, use `java -jar server/target/relaydesk-0.1.0.jar`. The default bind address is `127.0.0.1`.
+The browser tests use the packaged JAR with a separate in-memory database on port 18479. [GitHub Actions](.github/workflows/verify.yml) runs the full suite on Linux and exercises the platform launchers. The Windows x64 and ARM64 jobs check the OS, Node.js and Java architectures, build with `start.cmd`, verify JAR reuse and start the service with in-memory H2 to check the readiness API and home page. To run a verified build directly from the project root, use `java -jar server/target/relaydesk-0.1.0.jar`. The default bind address is `127.0.0.1`.
 
 The [regression testing guide in Chinese](docs/verification.md) lists exceptional cases, boundaries, expected results and individual tests. File recovery tests cover an abrupt H2 shutdown and reopening the database. Power loss and hardware failures are outside their scope. To check just the walkthrough and language switching after packaging, run `npm --prefix web run test:e2e -- walkthrough.spec.ts language.spec.ts` from the repository root.
 

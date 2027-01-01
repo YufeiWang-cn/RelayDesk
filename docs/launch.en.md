@@ -1,6 +1,6 @@
 # Run RelayDesk locally
 
-[中文](launch.md) · [Project overview](../README.md) · [User guide](guide.en.md)
+[中文](launch.md) · [Project overview](../README.en.md) · [User guide](guide.en.md)
 
 Clone or extract the repository into a writable directory. Spaces and Chinese characters in the path are supported. The server binds to `127.0.0.1` and simulates delivery locally. Before upgrading an existing copy, stop the server and back up the `data/` directory in the project root.
 
@@ -24,6 +24,7 @@ The following limits apply to [official Node.js 22 binaries](https://github.com/
 | Platform | Compatibility notes |
 |---|---|
 | Windows x64 | We recommend Windows 11. Node 22 Tier 1 support starts at Windows 10 or Server 2016. |
+| Windows ARM64 | Use Windows 11 ARM64 with native ARM64 Node.js 22 and [Microsoft OpenJDK 17 for Windows AArch64](https://learn.microsoft.com/en-us/java/openjdk/download#openjdk-17). Check that `node -p "process.arch"` reports `arm64` and `mvn -v` reports `aarch64`. |
 | macOS Intel and Apple Silicon | Node 22 requires macOS 11 or later. Use x64 for Intel and arm64 or aarch64 for Apple Silicon. |
 | Linux x64 and arm64 | We recommend Ubuntu 22.04 or later or Debian 12 or later. Standard GNU/Linux builds of Node 22 need at least kernel 4.18, glibc 2.28 and libstdc++ 6.0.25. Check the version of Node included with the distribution. |
 

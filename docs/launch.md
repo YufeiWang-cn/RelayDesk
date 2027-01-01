@@ -24,6 +24,7 @@ npm -v
 | 平台 | 旧系统限制和注意事项 |
 |---|---|
 | Windows x64 | 建议 Windows 11。Node 22 的一级支持从 Windows 10 或 Server 2016 开始。 |
+| Windows ARM64 | 使用 Windows 11 ARM64、原生 ARM64 版 Node.js 22 和 [Microsoft OpenJDK 17（Windows AArch64）](https://learn.microsoft.com/zh-cn/java/openjdk/download#openjdk-17)。执行 `node -p "process.arch"` 应显示 `arm64`，`mvn -v` 中的架构应为 `aarch64`。 |
 | macOS Intel、Apple Silicon | Node 22 要求 macOS 11 或以上。Intel 选 x64，Apple Silicon 选 arm64 或 aarch64。 |
 | Linux x64、arm64 | 建议 Ubuntu 22.04 及以上或 Debian 12 及以上。Node 22 的常规 GNU/Linux 发行包要求内核 4.18、glibc 2.28、libstdc++ 6.0.25 或更高版本。请检查发行版自带的 Node 版本。 |
 

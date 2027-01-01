@@ -46,7 +46,17 @@ jobs:
           npm run test:e2e
 
   windows-launcher:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+            jdk: temurin
+          - os: windows-11-arm
+            arch: arm64
+            jdk: microsoft
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -54,15 +64,30 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: ${{ matrix.jdk }}
+          architecture: ${{ matrix.arch }}
           java-version: '17'
           cache: maven
           cache-dependency-path: server/pom.xml
       - uses: actions/setup-node@v6
         with:
+          architecture: ${{ matrix.arch }}
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Require native Windows, Node.js and Java
+        shell: pwsh
+        run: |
+          $expected = '${{ matrix.arch }}'
+          $nodeArch = node -p "process.arch"
+          $osArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          $expectedJava = if ($expected -eq 'arm64') { 'aarch64' } else { 'amd64' }
+          $javaArch = java -XshowSettings:properties -version 2>&1 | Select-String '^\s*os\.arch = '
+          Write-Host "Windows: $osArch, Node.js: $nodeArch, Java: $javaArch"
+          if ($osArch -ne $expected -or $nodeArch -ne $expected -or
+              "$javaArch" -notmatch "= $expectedJava\s*$") {
+            throw "Expected native $expected tools"
+          }
       - name: Check the native launcher and bilingual prompts
         run: node --test scripts/start.test.mjs
       - name: Build from a clean checkout with the Windows launcher
@@ -72,10 +97,17 @@ jobs:
         shell: pwsh
         run: |
           $marker = 'server/target/.relaydesk-launch'
+          $jar = 'server/target/relaydesk-0.1.0.jar'
           $before = (Get-Item -Force $marker).LastWriteTimeUtc
+          $jarBefore = (Get-Item $jar).LastWriteTimeUtc
           & .\start.cmd --build-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-Item -Force $marker).LastWriteTimeUtc -ne $before) { throw 'Unexpected rebuild' }
+          if ((Get-Item -Force $marker).LastWriteTimeUtc -ne $before -or
+              (Get-Item $jar).LastWriteTimeUtc -ne $jarBefore) { throw 'Unexpected rebuild' }
+          Write-Host "Verified JAR reused without rebuilding: $jar"
+      - name: Launch without a browser and check the API and console
+        shell: pwsh
+        run: ./scripts/check-launch.ps1
 
   unix-launcher:
     strategy:

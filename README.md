@@ -196,7 +196,7 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 ## 测试与开发
 
-[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows 任务另行使用 `start.cmd` 从干净的工作区构建，并检查再次执行时能否复用已验证的 JAR。Ubuntu 及两种架构的 macOS 任务使用临时目录实测起停、打开页面的地址及重启后读取 H2 数据。
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows x64 和 ARM64 任务分别检查系统、Node.js 和 Java 的架构，用 `start.cmd` 从干净的工作区构建，检查 JAR 复用，再用内存 H2 启动服务并访问就绪接口和首页。Ubuntu 及两种架构的 macOS 任务使用临时目录实测起停、打开页面的地址及重启后读取 H2 数据。
 
 ```sh
 # 在仓库根目录执行。已安装匹配的前端依赖时可省略 npm ci
