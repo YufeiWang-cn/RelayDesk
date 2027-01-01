@@ -60,11 +60,7 @@ const preview = computed(() => {
 })
 const displayPreview = computed(() => {
   if (!preview.value) return ''
-  return taskContent({
-    templateId: templateId.value, templateVersion: preview.value.version, content: preview.value.content,
-    variables: original && useSnapshot.value ? original.variables
-      : variable.value && dateValue.value ? { [variable.value.key]: dateValue.value } : undefined,
-  })
+  return taskContent({ templateId: templateId.value, content: preview.value.content })
 })
 function templateLabel(id: string) {
   const item = choices.value.find(template => template.id === id)
@@ -254,16 +250,13 @@ async function submit(recover = false) {
           result: t(diff.changed ? '与原请求不同' : '与原请求内容一致'),
         }) }}
       </p>
-      <article v-for="(side, index) in diff.sides" :key="side.label">
+      <article v-for="side in diff.sides" :key="side.label">
         <h3>{{ t(side.label) }} · {{ t('{n} 位收件人', { n: side.recipients.length }) }}</h3>
         <strong :class="{ changed: diff.titleChanged }">{{ side.title }}</strong>
         <p :class="{ changed: diff.templateChanged }">
           {{ channels[side.channel].name }} · {{ templateLabel(side.templateId) }} V{{ side.version }}
         </p>
-        <p :class="{ changed: diff.contentChanged }">{{ taskContent({
-          templateId: side.templateId, templateVersion: side.version, content: side.content,
-          variables: index === 0 ? review.pending.body.variables : review.task.variables,
-        }) }}</p>
+        <p :class="{ changed: diff.contentChanged }">{{ taskContent(side) }}</p>
       </article>
       <article>
         <h3>{{ t('收件人变化') }}</h3>
@@ -365,6 +358,5 @@ async function submit(recover = false) {
 .draft-review .removed-recipients { color: #b83c50 }
 .open-reviewed { margin-right: auto }
 .legacy-request button { flex-shrink: 0 }
-.legacy-request:lang(en) { flex-wrap: wrap }
 .legacy-request:lang(en) span { flex-basis: 100% }
 </style>

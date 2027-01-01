@@ -31,7 +31,7 @@ export function templateContent(item: Pick<Template, 'content' | 'id'>) {
   return taskContent({ templateId: item.id, content: item.content })
 }
 
-export function taskContent(task: Pick<Task, 'templateId' | 'content' | 'variables' | 'templateVersion'>) {
+export function taskContent(task: Pick<Task, 'templateId' | 'content'>) {
   const match = catalog[task.templateId]
   if (!en.value || !match || !task.content.startsWith(match[2])) return task.content
   const suffix = task.content.slice(match[2].length)
@@ -53,10 +53,6 @@ export function englishTitle(task: Title) {
 
 export function taskTitle(task: Title) {
   return en.value ? englishTitle(task) : task.title
-}
-
-export function failureReason(reason?: string | null) {
-  return t(reason ?? '')
 }
 
 export function eventNote(event: Task['events'][number], taskId?: string) {

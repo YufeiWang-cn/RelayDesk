@@ -20,9 +20,7 @@ export default {
   "用 demo-991、demo-992、demo-993 比较通道。短信依次为临时失败、送达、持续失败，邮件依次为持续失败、临时失败、送达，RCS 依次为送达、持续失败、临时失败。": "Compare demo-991, demo-992 and demo-993 in that order. SMS gives a temporary failure, success and persistent failure. Email gives a persistent failure, temporary failure and success. RCS gives success, persistent failure and temporary failure.",
   "投递分析与回执": "Insights and receipts",
   "投递分析分别统计已完成的首发与重试。过期任务单独列出，未投递和拦截人次均不进入送达率。打开已完成或已过期任务的「收件人与回执」，可按当前筛选导出 CSV。过期记录时间为系统处理时间（UTC）。": "Insights count completed originals and retries separately. Expired tasks appear separately. Unsent and blocked recipients are excluded from delivery rates. Open the receipts of a completed or expired task to export the current selection as CSV. Expiry times record processing in UTC.",
-  "重试失败项": "Retry failed deliveries",
   "重试仅面向原任务发送失败的收件人。实际重试投递一次后不能再次重试。临时失败会恢复，持续失败和编号能被 20 整除的仍会失败。": "Retries only include failed recipients from the original task. Once a retry is sent, no further attempts are allowed. Temporary failures recover. Persistent failures and IDs divisible by 20 still fail.",
-  "重新申请": "Reapply",
   "尚未投递的重试被驳回或取消后，创建人可重新申请，沿用原文和失败名单。模板日期已过时无法重新申请重试。": "If an unsent retry is rejected or cancelled, its author can reapply with the same message and failed recipients until the template date expires.",
   "已取消的修订可保留修改重新申请。已驳回的修订则从该版本继续修订。新草稿都要重新提交初审。原件会打开最新申请，可在详情中查看历次申请。": "Reapply for a cancelled revision to keep its changes. Continue revising from a rejected version. Every new draft needs both reviews. The original task links to the latest request, with earlier attempts in the details."
 } as const

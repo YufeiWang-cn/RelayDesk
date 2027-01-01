@@ -53,7 +53,7 @@ export function useTaskState() {
   return { overview, catalogue, isolation, members, detail, taskId, ready, acceptRead, acceptFamily, currentVersion, replace }
 }
 
-export type TaskState = ReturnType<typeof useTaskState>
+type TaskState = ReturnType<typeof useTaskState>
 
 export function useTaskPage({ overview, catalogue }: TaskState, listing: ReturnType<typeof useListQuery>) {
   const { currentPage, stage, channel, query } = listing

@@ -672,7 +672,7 @@ async function run(action: Operation) {
 </template>
 
 <style scoped>
-.detail:lang(en) .tabs, .notice:lang(en):has(button) { flex-wrap: wrap }
+.detail:lang(en) .tabs { flex-wrap: wrap }
 .detail:lang(en) .task-source { flex-wrap: wrap; gap: 2px 12px }
 .detail:lang(en) .task-source span { white-space: normal; overflow-wrap: anywhere }
 .detail:lang(en) .task-source button { margin-left: auto }

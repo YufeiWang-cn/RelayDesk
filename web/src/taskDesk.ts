@@ -11,7 +11,7 @@ import { useUnverified } from './unverified'
 import { useWriteChecks } from './writeChecks'
 import { listPath, readLegacyFamily, readWorkbench, type FamilyRead, type Filter } from './workbench'
 
-export type Page = 'tasks' | 'templates' | 'insights'
+type Page = 'tasks' | 'templates' | 'insights'
 
 function useSession(page: Ref<Page>, refresh: () => void, poll: () => void) {
   const modal = ref<'new' | 'edit' | 'details' | 'help' | null>(null)

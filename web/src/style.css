@@ -318,7 +318,6 @@ tbody tr:hover .task-title strong { color: var(--accent) }
   .topbar { height: 55px }
   .topbar strong { font-size: 13px }
   .tools { gap: 0 }
-  .mode { padding-right: 12px; margin-right: 4px; font-size: 12px }
   .heading { margin-bottom: 19px }
   h1 { font-size: 22px }
   .heading p { font-size: 12px }
@@ -329,7 +328,7 @@ tbody tr:hover .task-title strong { color: var(--accent) }
   .metric span { font-size: 12px }
   .heading .primary { padding: 0 12px; height: 38px }
   .board .board-head { padding: 15px }
-  .board-head h2, thead, .task-open { display: none }
+  .board-head h2, thead { display: none }
   .filters { flex: 1; flex-wrap: wrap; gap: 8px }
   .search { flex: 1; min-width: 165px }
   table, tbody { display: block }
@@ -354,20 +353,13 @@ tbody tr:hover .task-title strong { color: var(--accent) }
   .task-open button { position: absolute; inset: 0; color: transparent; opacity: 0 }
   .task-open button:focus-visible { opacity: 1; outline-offset: -3px }
 }
-@media (max-width: 610px) {
-  .tools .mode { display: none }
-}
 @media (max-width: 485px) {
   :root { --gutter: 13px }
   .workspace { padding-top: 18px }
   .heading p { display: none }
-  .topbar strong { font-size: 12px }
   .topbar .mobile { margin-right: 3px }
-  .mode { font-size: 11px; border: 0; margin: 0; padding-right: 6px; gap: 6px }
-  .mode i { box-shadow: none }
   .tools .icon-btn { width: 28px }
   .tools .actor-picker { margin-right: 2px }
-  .topbar strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   .topbar .mobile { flex-shrink: 0 }
   .search { flex-basis: 100% }
   .filters select { flex: 1; min-width: 0 }
@@ -381,7 +373,6 @@ tbody tr:hover .task-title strong { color: var(--accent) }
 /* Leave room for translated labels without reducing the title to a fixed width. */
 .tools .language-switch { margin-right: 7px }
 .panel-head .language-switch { margin-left: auto }
-.panel-head .actor-picker { margin-left: 0 }
 .panel-head .icon-btn { flex: none }
 .panel-head h2 { min-width: 0; overflow-wrap: anywhere }
 html:lang(en) .topbar strong { white-space: nowrap }
@@ -408,7 +399,6 @@ html:lang(en) .metric span { line-height: 1.25 }
   .panel-head { gap: 6px }
   .tools .actor-picker span, .panel-head .actor-picker span { display: none }
   .panel-head h2 { font-size: 16px }
-  html:lang(en) .metric { grid-template-columns: 1fr auto }
   html:lang(en) .metric span { grid-column: 1 / -1 }
   html:lang(en) .metric i { grid-row: 2; width: 28px; height: 28px }
   html:lang(en) .metric i svg { width: 17px }

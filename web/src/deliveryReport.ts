@@ -5,7 +5,7 @@ import { legacyFollowUp, readFollowUp, type FollowUp } from './followUp'
 type Reference = Pick<Task, 'id' | 'channel' | 'title' | 'sourceTaskId'>
 export type Report = ReturnType<typeof deliveryReport>
 interface RecipientDelivery extends FollowUp { lastDeliveryId: string }
-export interface Outstanding extends RecipientDelivery {
+interface Outstanding extends RecipientDelivery {
   task: Reference, failed: number, recovered: number, remaining: number,
   recipients: string[]
   recipientOverrides?: Record<string, RecipientDelivery>

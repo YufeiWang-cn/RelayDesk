@@ -249,7 +249,7 @@ const emptyTitle = computed(() => {
       <span>{{ t('按已完成的首发任务统计人次，修订计入首发，同一收件人在不同任务中分别计数。送达率为首次送达与重试恢复之和除以首发尝试，拦截不计入分母。重试恢复仅匹配同通道的首发失败项，按原任务和完整收件人编号去重。通道差异来自演练规则和名单，使用 demo-991 至 demo-993 可对比各通道的模拟失败原因。') }}</span>
     </p>
 
-    <section class="unresolved task-list board" :aria-label="t('仍未送达的任务')">
+    <section class="task-list board" :aria-label="t('仍未送达的任务')">
       <div class="section-title remaining-title">
         <h2>{{ t('仍未送达的任务') }}</h2>
         <span>{{ report.unresolved.length }} {{ taskUnit(report.unresolved.length) }} · {{ attempts(total.remaining) }}</span>

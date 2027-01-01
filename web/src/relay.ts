@@ -1,8 +1,8 @@
 import { Mail, MessageSquare, MessagesSquare } from '@lucide/vue'
 import { labels, t, en } from './i18n'
 import { eventNote } from './localizedContent'
-export { taskTitle, templateName, templateContent, variableLabel, taskContent, eventNote, failureReason } from './localizedContent'
 import { taskAccess, type Actor, type EventActor } from './actors'
+export { taskTitle, templateName, templateContent, variableLabel, taskContent, eventNote } from './localizedContent'
 
 export const channels = {
   SMS: { get name() { return t('短信') }, icon: MessageSquare },

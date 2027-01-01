@@ -319,12 +319,11 @@ async function applyChange() {
 #group-tools { padding: 5px 0 8px }
 #group-tools input, #group-tools select { flex: 1; min-width: 0; min-height: 36px; font-size: 13px }
 #group-tools .btn { font-size: 13px; padding: 0 12px; height: 36px }
-.members { max-height: 64px; overflow-y: auto; overflow-wrap: anywhere; color: var(--sub); margin-top: 8px; font-size: 12px }
+.members { max-height: 64px; overflow-y: auto; color: var(--sub); margin-top: 8px; font-size: 12px }
 .group-actions { justify-content: flex-end; gap: 14px; margin-top: 5px; flex-wrap: wrap }
 .group-actions .text-btn { min-height: 32px }
 .remove { color: var(--red) }
 .result { color: #087458 }
-.groups p[role], .confirm-group p { overflow-wrap: anywhere }
 .groups p[role] { margin-top: 9px }
 @media (max-width: 470px) {
   #group-tools:lang(en) .group-row { flex-wrap: wrap }
