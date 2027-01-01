@@ -21,7 +21,7 @@ const reasons = {
   BLOCKED_RECIPIENT_MISMATCH: '收件人拦截状态与投递规则不一致',
   INVALID_RECIPIENT_LIST: '收件人编号重复、超过 100 项或没有可投递的收件人',
 }
-interface Item { id: string, code: keyof typeof reasons }
+interface Item { id: string, code: keyof typeof reasons, relatedIds?: string[] }
 const items = ref<Item[]>([])
 const failed = ref(false)
 let disposed = false
@@ -49,6 +49,7 @@ onMounted(async () => {
         <ul v-else-if="items.length">
           <li v-for="item in items" :key="item.id">
             <code>{{ item.id }}</code> · {{ reasons[item.code] ?? '记录待检查' }}
+            <span v-if="item.relatedIds?.length">。请一并核对首发编号 {{ item.relatedIds.join('、') }}</span>
           </li>
         </ul>
         <p v-else>尚无可显示的明细，可重新检查最新状态。</p>

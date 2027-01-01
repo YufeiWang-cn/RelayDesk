@@ -73,11 +73,11 @@ export function draftChanges(body: DraftBody, template: Template, content: strin
     version !== (task.templateVersion ?? 1)
   const contentChanged = content !== task.content
   const recipientsChanged = original.length !== current.length || original.some((id, i) => current[i] !== id)
-  if (!titleChanged && !templateChanged && !contentChanged && !recipientsChanged) return
   const before = new Set(original)
   const after = new Set(current)
   const common = current.filter(id => before.has(id))
   return {
+    changed: titleChanged || templateChanged || contentChanged || recipientsChanged,
     titleChanged, templateChanged, contentChanged,
     added: current.filter(id => !before.has(id)),
     removed: original.filter(id => !after.has(id)),

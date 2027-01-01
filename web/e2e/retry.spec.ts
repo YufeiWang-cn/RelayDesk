@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import type { Task } from '../src/relay'
-import { actorHeaders, topActor } from './actors'
+import { actorHeaders, advanceTask, topActor } from './actors'
 
 test('retry after a lost response reuses the saved draft and request key', async ({ page }) => {
   const keys: string[] = []
@@ -219,6 +219,73 @@ test('a replay compares changed recipients and retains the original key until ac
   expect(attempts.every(a => a.key === key && a.id === id)).toBe(true)
 })
 
+test('a reviewed replay must be confirmed again if the saved task advanced during comparison', async ({ page, request }) => {
+  const attempts = await loseFirstCreate(page)
+  const title = '核对期间投递 ' + randomUUID()
+  await page.goto('/')
+  await submitDraft(page, title)
+  await expect(page.getByRole('alert')).toContainText('创建结果未确认')
+  const { id, key } = attempts[0]
+  const path = '/api/tasks/' + id
+  const edit = await request.post(path + '/edit', {
+    headers: actorHeaders('AUTHOR'),
+    data: { version: 1, title, templateId: 'arrival', recipients: ['demo-001'] },
+  })
+  expect(edit.status()).toBe(200)
+  await page.getByRole('button', { name: '核对旧请求', exact: true }).click()
+  const review = page.getByRole('dialog', { name: '核对已存任务' })
+  await expect(review.locator('.added-recipients')).toContainText('demo-001')
+  await advanceTask(request, await edit.json(), 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+  const confirm = review.getByRole('button', { name: '确认打开已存任务' })
+  await confirm.click()
+  await expect(review.getByRole('alert')).toContainText('核对期间任务已更新')
+  await expect(review.locator('.external-update')).toContainText('已完成')
+  await expect(page.locator('.detail')).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).toContain(key)
+  await confirm.click()
+  await expect(page.locator('.detail-title .badge')).toHaveText('已完成')
+  await expect(page.getByRole('button', { name: '提交初审', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '编辑草稿', exact: true })).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(key)
+  expect(attempts.map(a => a.status)).toEqual([201, 200])
+})
+
+test('a replay reads linked retries and retains its key through a failed family lookup', async ({ page, request }) => {
+  const attempts = await loseFirstCreate(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: '新建任务', exact: true }).click()
+  await page.locator('#template').selectOption('arrival')
+  await page.locator('#title').fill('核对重试历史 ' + randomUUID())
+  await page.locator('#recipients').fill('demo-010, demo-020')
+  await page.getByRole('button', { name: '创建草稿', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('创建结果未确认')
+  const { id, key } = attempts[0]
+  const path = '/api/tasks/' + id
+  const run = (task: Task) => advanceTask(request, task, 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+  const original = await run(await (await request.get(path)).json())
+  const response = await request.post(path + '/retry-draft', {
+    headers: actorHeaders('AUTHOR'), data: { version: original.version },
+  })
+  expect(response.status()).toBe(201)
+  const retry = await run(await response.json())
+  let reads = 0
+  await page.route('**' + path + '/family', route => ++reads === 1
+    ? route.fulfill({ status: 409, json: { code: 'TASK_ISOLATED', message: '暂时隔离' } })
+    : route.continue())
+  await page.getByRole('button', { name: '核对旧请求', exact: true }).click()
+  const review = page.getByRole('dialog', { name: '核对已存任务' })
+  await expect(review.getByRole('alert')).toContainText('已保留原请求标识')
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).toContain(key)
+  await review.getByRole('button', { name: '确认打开已存任务' }).click()
+  await expect(page.locator('.detail .task-id')).toHaveText(id)
+  await expect(page.getByRole('button', { name: '重试失败项', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '查看重试任务', exact: true }).click()
+  await expect(page.locator('.detail .task-id')).toHaveText(retry.id)
+  expect(reads).toBe(2)
+  expect(attempts.map(a => a.status)).toEqual([201, 200])
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(key)
+})
+
 test('a date-only edit requires review even when the template and recipient list did not change', async ({ page, request }) => {
   const attempts = await loseFirstCreate(page)
   await page.goto('/')
@@ -381,6 +448,8 @@ test('a pending V1 survey can be checked without inventing a deadline for the or
     if (route.request().method() !== 'POST') return route.continue()
     await route.fulfill({ status: 200, json: replay })
   })
+  // The fake V1 record exists only in this test, so its read must match its replay.
+  await page.route('**/api/tasks/' + replay.id + '/family', route => route.fulfill({ json: [replay] }))
   const [check] = await Promise.all([
     page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/tasks')),
     page.getByRole('button', { name: '核对旧请求', exact: true }).click(),

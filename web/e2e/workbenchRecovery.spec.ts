@@ -111,6 +111,59 @@ for (const derived of [false, true]) {
   })
 }
 
+for (const effect of ['sent', 'new retry', 'unrelated'] as const) {
+  test('a second list change during the version comparison · ' + effect, async ({ request, page }) => {
+    let task = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM')
+    if (effect === 'new retry') task = await advanceTask(request, task, 'DISPATCH')
+    await pausePolling(page)
+    await page.goto('/')
+    const filter = '**/api/tasks?stage=' + task.status
+    const selected = page.waitForResponse(filter)
+    await page.getByLabel('任务状态').selectOption(task.status)
+    await (await selected).finished()
+    await expect(button(page, '刷新数据')).toBeEnabled()
+    const held = await holdFirstFamily(page, task)
+    const ready = gate(), release = gate()
+    let checks = 0
+    await page.route('**/api/tasks/' + task.id + '/family-versions', async route => {
+      if (++checks > 1) return route.continue()
+      const response = await route.fetch()
+      ready.release()
+      await release.wait
+      await route.fulfill({ response })
+    })
+    async function poll() {
+      const changed = page.waitForResponse(filter)
+      await page.clock.runFor(2501)
+      await (await changed).finished()
+      await expect(button(page, '刷新数据')).toBeEnabled()
+    }
+    await draft(request)
+    await poll()
+    held.release()
+    await ready.wait
+    if (effect === 'new retry') {
+      const result = await request.post('/api/tasks/' + task.id + '/retry-draft', {
+        headers: actorHeaders('AUTHOR'), data: { version: task.version },
+      })
+      expect(result.status()).toBe(201)
+    } else if (effect === 'sent') await advanceTask(request, task, 'DISPATCH')
+    else await draft(request)
+    await poll()
+    await expect(row(page, task.id)).toHaveCount(effect === 'sent' ? 0 : 1)
+    release.release()
+    await expect(page.locator('dialog .detail-title')).toContainText(effect === 'unrelated' ? '待发送' : '已完成')
+    if (effect === 'unrelated') await expect(button(page, '模拟发送')).toBeEnabled()
+    else await expect(button(page, '模拟发送')).toHaveCount(0)
+    if (effect === 'new retry') {
+      await expect(button(page, '重试失败项')).toHaveCount(0)
+      await expect(button(page, '查看重试任务')).toBeVisible()
+    }
+    expect(held.reads()).toBe(effect === 'unrelated' ? 1 : 2)
+    expect(checks).toBe(2)
+  })
+}
+
 test('a new application on the list invalidates its slow parent read without a broadcast', async ({ request, page }) => {
   const source = await advanceTask(request, await draft(request), 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
   await pausePolling(page)

@@ -13,13 +13,15 @@ import DeliveryInsights from './DeliveryInsights.vue'
 import SchedulerHealth from './SchedulerHealth.vue'
 import IsolationNotice from './IsolationNotice.vue'
 import { useTaskUpdates } from './taskUpdates'
-import { findApplication, useUnverified } from './unverified'
+import { useUnverified } from './unverified'
+import { useWriteChecks } from './writeChecks'
 import Panel from './Panel.vue'
 import TaskForm from './TaskForm.vue'
 import TaskDetails from './TaskDetails.vue'
 import { channelIds, channels, localTime, request, stages, validSnapshot, type Channel, type Stage, type Task, type Template } from './relay'
 
 import { asSummary, listPath, pageSize, readWorkbench, type Filter, type Overview } from './workbench'
+import { useListQuery } from './listQuery'
 
 const pages = {
   tasks: { title: '群发任务', description: '管理任务审批、模拟发送与投递回执。' },
@@ -34,12 +36,12 @@ function invalidateDelivery(task: Task) {
   // The write has committed. A slow or unavailable summary must not keep an old CSV current.
   if (task.sourceTaskId || task.status === 'COMPLETED' || task.status === 'EXPIRED') localReportRevision.value++
 }
-const listDirty = ref(false)
 // Snapshots are replaced as a unit. Avoid deeply observing historical events and receipts.
 const tasks = shallowRef<Task[]>([])
 const isolation = ref({ count: 0, read: 0 })
 const actor = ref<Actor>('AUTHOR')
-const { unverified, storageUnavailable, trackWrite, markUnverified, verified } = useUnverified()
+const writes = useUnverified()
+const { unverified, storageUnavailable, trackWrite, markUnverified, verified } = writes
 const pendingDeliveries = computed(() => [...unverified.value].flatMap(([id, item]) =>
   item.reportChannel ? [{ id, channel: item.reportChannel }] : []))
 // A manual check or a background read can resolve the write before the next list refresh.
@@ -53,6 +55,18 @@ watch(unverified, (now, before) => {
 }, { flush: 'sync' })
 const failedLink = ref<{ id: string, message: string }>()
 const templates = ref<Template[]>([])
+const templateError = ref('')
+let catalogRead: Promise<void> | undefined
+function refreshTemplates() {
+  if (catalogRead) return catalogRead
+  catalogRead = request<Template[]>('templates').then(result => {
+    templates.value = result
+    templateError.value = ''
+  }).catch((failure: Error) => {
+    templateError.value = failure.message
+  }).finally(() => { catalogRead = undefined })
+  return catalogRead
+}
 const page = ref<Page>('tasks')
 const showMenu = ref(false)
 const modal = ref<'new' | 'edit' | 'details' | 'help' | null>(null)
@@ -69,11 +83,14 @@ const attempts = computed(() => {
   if (task?.revisionOf) return applications(tasks.value, 'revisionOf', task.revisionOf)
   return []
 })
-const channel = ref<Channel | 'ALL'>('ALL')
-const stage = ref<Filter>('ALL')
-const query = ref('')
-const currentPage = ref(1)
-const loading = ref(false)
+let reloadId = 0
+const listing = useListQuery({
+  onTasks: () => page.value === 'tasks',
+  enabled: () => !!overview.value && !modal.value,
+  refresh: () => { void load(undefined, true) },
+  invalidate: () => { ++reloadId },
+})
+const { channel, stage, query, currentPage, shownPath, listDirty, path: listRequest, loading, pending: listPending } = listing
 const ready = ref(false)
 const error = ref('')
 const title = computed(() => pages[page.value].title)
@@ -100,44 +117,13 @@ const filteredTemplates = computed(() => templates.value.filter(t =>
   (channel.value === 'ALL' || channel.value === t.channel) &&
   (t.name + ' ' + t.content).toLowerCase().includes(keyword.value)))
 const hasFilters = computed(() => !!query.value || stage.value !== 'ALL' || channel.value !== 'ALL')
-watch([query, channel, stage], () => { currentPage.value = 1 })
 watch(numPages, n => { if (!overview.value) currentPage.value = Math.min(currentPage.value, n) })
-const listRequest = computed(() => listPath(currentPage.value, channel.value, stage.value, query.value))
-const shownPath = ref('')
-const changingFilter = computed(() => !!overview.value && listRequest.value !== shownPath.value)
-const searchTimer = ref<number>()
-const listPending = computed(() => loading.value || searchTimer.value !== undefined)
-let listingRequest: AbortController | undefined
-function cancelSearch() {
-  window.clearTimeout(searchTimer.value)
-  searchTimer.value = undefined
-}
-watch([listRequest, page, query, channel, stage], ([path, current, keyword, ch, state], [, previous, prior, oldCh, oldState]) => {
-  cancelSearch()
-  if (!overview.value || modal.value) return
-  if (listingRequest) {
-    ++reloadId
-    listingRequest.abort()
-    listingRequest = undefined
-    loading.value = false
-  }
-  if (current !== 'tasks' || path === shownPath.value) return
-  // v-model commits IME input only when composition ends. Paste, clear, page and filter changes
-  // can be served immediately, while individual keystrokes share a trailing request.
-  if (current === previous && ch === oldCh && state === oldState && keyword.trim() &&
-      keyword !== prior && Math.abs(keyword.length - prior.length) <= 1) {
-    searchTimer.value = window.setTimeout(() => {
-      searchTimer.value = undefined
-      if (!modal.value && page.value === 'tasks') load(undefined, true)
-    }, 200)
-  } else load(undefined, true)
-})
+const changingFilter = computed(() => !!overview.value && listing.changing.value)
 watch(modal, (active, previous) => {
   if (!active && previous && overview.value && (listDirty.value || listRequest.value !== shownPath.value)) load(undefined, true)
 })
 watch(title, name => { document.title = name + ' · RelayDesk' })
 
-let reloadId = 0
 let opening = 0
 const detailPanel = ref<InstanceType<typeof TaskDetails>>()
 // A late link response must never reopen a closed panel or replace a new input/decision.
@@ -158,53 +144,9 @@ const updates = useTaskUpdates(currentVersion, checkDueTasks, () => overview.val
   }
 })
 
-// A pending entry is unique to one task and its pre-write version. Page changes
-// can raise the required version, but cannot supersede the pending write itself.
-const verifications = new WeakMap<object, { minimum: number }>()
-async function verifyRow(row: Pick<Task, 'id' | 'version'>) {
-  const prior = unverified.value.get(row.id)
-  if (!prior || prior.application || row.version <= prior.version) return
-  const running = verifications.get(prior)
-  if (running) {
-    running.minimum = Math.max(running.minimum, row.version)
-    return
-  }
-  const check = { minimum: row.version }
-  verifications.set(prior, check)
-  try {
-    while (true) {
-      const before = check.minimum
-      const candidate = await request<Task>('tasks/' + encodeURIComponent(row.id))
-      if (prior !== unverified.value.get(row.id) || !validSnapshot(candidate) || candidate.id !== row.id) return
-      check.minimum = Math.max(check.minimum, currentVersion(row.id)?.version ?? 0, updates.pending.get(row.id) ?? 0)
-      if (candidate.version < check.minimum) {
-        // Only a genuinely newer version observed during this read warrants another GET.
-        if (check.minimum > before) continue
-        return
-      }
-      // An open pending snapshot has its own explicit reconciliation flow.
-      if (detail.value?.id === row.id) return
-      updates.publish(candidate)
-      verified(row.id)
-      return
-    }
-  } catch {
-    // The pending badge remains. Opening the task or refreshing the list will recheck it.
-  } finally { verifications.delete(prior) }
-}
-
-// A derived write leaves its parent at the original version. Only its linked
-// generation can establish success, including after reload or another tab's edit.
-function checkApplications(family: Task[]) {
-  for (const [id, prior] of unverified.value) {
-    if (!prior.application) continue
-    const saved = findApplication(id, prior.application, family)
-    if (saved) {
-      updates.publish(saved)
-      verified(id)
-    }
-  }
-}
+const { checkApplications, verifyApplications, verifyRow } = useWriteChecks(
+  writes, updates, currentVersion, id => !!modal.value && detail.value?.id === id,
+)
 function checkedApplication(id: string, family: Task[]) {
   if (detail.value?.id !== id || !unverified.value.get(id)?.application) return
   tasks.value = family
@@ -215,30 +157,25 @@ function checkedApplication(id: string, family: Task[]) {
 }
 
 async function load(edit?: Task, background = false) {
-  cancelSearch()
-  listingRequest?.abort()
-  const controller = new AbortController()
-  listingRequest = controller
+  const reading = listing.begin()
   if (edit) markUnverified(edit)
   const id = ++reloadId
-  const path = listRequest.value
-  loading.value = true
+  const { path, controller } = reading
   error.value = ''
+  // A report refresh must survive either of the other endpoints being offline.
+  const refreshReport = !background && !modal.value && page.value === 'insights'
+  if (refreshReport) reportRevision.value++
+  if (!background) void refreshTemplates()
+  if (!background && !modal.value && overview.value) verifyApplications()
   try {
-    const [listing, tm] = await Promise.all([
-      readWorkbench(path, () => id === reloadId && loading.value, controller.signal),
-      background ? templates.value : request<Template[]>('templates'),
-    ])
-    if (id !== reloadId || !listing) return
-    const { isolated, overview: next } = listing
+    const result = await readWorkbench(path, () => id === reloadId && loading.value, controller.signal)
+    if (id !== reloadId || !result) return
+    const { isolated, overview: next } = result
     // Filters may have changed while discovering whether the server supports summaries.
-    if (next && path !== listRequest.value) {
-      templates.value = tm
-      return load(undefined, true)
-    }
+    if (next && path !== listRequest.value) return load(undefined, true)
     // Keep an open editor's original input. Only replace the snapshots behind the panel.
     const active = modal.value === 'details' || modal.value === 'edit' ? detail.value : undefined
-    const ts = next && active ? await updates.freshFamily(active.id, active.version) : listing.tasks
+    const ts = next && active ? await updates.freshFamily(active.id, active.version) : result.tasks
     if (id !== reloadId) return
     if (edit && !ts.some(task => task.id === edit.id && task.version > edit.version)) {
       throw new Error('尚未查到草稿变更，请稍后再次核对。')
@@ -260,14 +197,16 @@ async function load(edit?: Task, background = false) {
       currentPage.value = next.page
       shownPath.value = listPath(next.page, channel.value, stage.value, query.value)
     }
-    // Keep manual refresh explicit. Background list changes need not invalidate delivery totals.
-    if (!background || !next?.reportToken ||
-      next.isolated !== overview.value?.isolated || next.pending !== overview.value?.pending) reportRevision.value++
+    if ((!refreshReport && (!background || !next?.reportToken)) ||
+      next?.isolated !== overview.value?.isolated || next?.pending !== overview.value?.pending) reportRevision.value++
     overview.value = next
     listDirty.value = false
     isolation.value = { count: isolated, read: id }
     tasks.value = ts
-    templates.value = tm
+    if (next && !active) {
+      if (!ready.value) verifyApplications()
+      else if (background) verifyApplications(next.rows)
+    }
     ready.value = true
     // A summary alone cannot establish that all receipts were durably recorded.
     for (const row of next?.rows ?? []) void verifyRow(row)
@@ -278,8 +217,7 @@ async function load(edit?: Task, background = false) {
   } catch (e) {
     if (id === reloadId) error.value = (e as Error).message
   } finally {
-    if (listingRequest === controller) listingRequest = undefined
-    if (id === reloadId) loading.value = false
+    listing.finish(reading)
   }
 }
 function navigate(next: Page, ch: Channel | 'ALL' = 'ALL', status: Filter = 'ALL') {
@@ -304,8 +242,7 @@ async function openTask(id: string) {
       try {
         const family = await updates.freshFamily(id, Math.max(known?.version ?? 1, pending?.version ?? 1))
         if (ticket !== opening) return
-        ++reloadId
-        loading.value = false
+        listing.suspend()
         tasks.value = family
         family.forEach(updates.acknowledge)
         checkApplications(family)
@@ -341,6 +278,15 @@ function edited(task: Task) {
   save(task)
   modal.value = 'details'
 }
+function createdDraft(task: Task, family?: Task[]) {
+  if (family) {
+    // A replay can reveal a different version or new descendants on another page.
+    listDirty.value = !!overview.value
+    updates.publish(task)
+    checkApplications(family)
+  }
+  save(task, true, family)
+}
 function applicationSaved(task: Task) {
   updates.publish(task)
   listDirty.value = true
@@ -349,8 +295,7 @@ function applicationSaved(task: Task) {
 function save(task: Task, created = false, family?: Task[]) {
   // An idempotent create can reopen an existing task with a still-unverified action.
   if (!created || task.version > (unverified.value.get(task.id)?.version ?? 0)) verified(task.id)
-  ++reloadId
-  loading.value = false
+  listing.suspend()
   if (family) {
     tasks.value = family
     family.forEach(updates.acknowledge)
@@ -450,10 +395,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', checkDueTasks)
 })
 onBeforeUnmount(() => {
-  ++reloadId
   ++opening
-  cancelSearch()
-  listingRequest?.abort()
   window.clearInterval(pollTimer)
   document.removeEventListener('visibilitychange', checkDueTasks)
 })
@@ -513,6 +455,10 @@ onBeforeUnmount(() => {
           <button v-if="canCreate(actor)" class="btn primary" :disabled="!templates.length" @click="newTask()"><Plus/>新建任务</button>
         </div>
         <p v-if="!canCreate(actor) && page !== 'insights'" class="actor-hint">如需新建任务或管理分组，请切换为「创建人」或「管理员」。</p>
+        <div v-if="templateError" class="notice error" role="alert">
+          <CircleAlert :size="17"/> 模板未更新。{{ templateError }}
+          <button class="text-btn" @click="refreshTemplates()">重试加载模板</button>
+        </div>
         <div v-if="error" class="notice error" role="alert">
           <CircleAlert :size="17"/> {{ error }} <button class="text-btn" @click="load()">重试</button>
         </div>
@@ -546,7 +492,8 @@ onBeforeUnmount(() => {
             <div class="filters">
               <label class="search">
                 <Search :size="17"/>
-                <input type="search" v-model="query" :placeholder="page === 'tasks' ? '搜索任务名称或编号' : '搜索模板名称或内容'" aria-label="搜索"/>
+                <input type="search" v-model="query" @input.capture="listing.onInput"
+                  :placeholder="page === 'tasks' ? '搜索任务名称或编号' : '搜索模板名称或内容'" aria-label="搜索"/>
               </label>
               <select v-model="channel" aria-label="投递通道">
                 <option value="ALL">全部通道</option>
@@ -619,7 +566,8 @@ onBeforeUnmount(() => {
       :previous-version="modal === 'edit' ? previousVersion : undefined"
       :external-update="modal === 'edit' && updates.pending.has(taskId)"
       :storage-unavailable="storageUnavailable" @writing="trackWrite"
-      @close="closeForm" @created="save($event, true)" @edited="edited" @conflict="load"/>
+      :remote="!!overview" :read-family="updates.freshFamily"
+      @close="closeForm" @created="createdDraft" @edited="edited" @conflict="load"/>
     <TaskDetails v-if="modal === 'details' && detail" ref="detailPanel" v-model:actor="actor" :key="detail.id" :task="detail" :templates="templates"
       :source-task="sourceTask" :retry-task="retryTask" :loading="loading" :load-error="error"
       :external-update="updates.pending.has(detail.id) || updates.affectsFamily(detail)"

@@ -15,7 +15,7 @@ interface Pending { version: number, since: number, snapshot?: Task, reportChann
 export function findApplication(id: string, application: Application, family: Task[]) {
   return family.find(task => task[application.field] === application.origin &&
     generation(task) === application.generation &&
-    (application.generation === 1 ? id === application.origin : task.previousAttemptId === id))
+    (application.generation === 1 ? id === application.origin && !task.previousAttemptId : task.previousAttemptId === id))
 }
 
 function applicationFor(task: Task, action: DerivedWrite): Application {

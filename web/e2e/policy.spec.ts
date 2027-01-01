@@ -22,9 +22,10 @@ async function draft(request: APIRequestContext, templateId: keyof typeof polici
   })
 }
 
-async function open(page: Page, task: Task) {
+async function open(page: Page, task: Task, paused = false) {
   await page.goto('/')
   await page.getByRole('searchbox').fill(task.id)
+  if (paused) await page.clock.runFor(200)
   await button(page, '查看 ' + task.title).click()
   await expect(page.locator('dialog .task-id')).toHaveText(task.id)
 }
@@ -83,7 +84,7 @@ test('a late scheduling suggestion leaves time to scan and offers a separate man
   const task = await advanceTask(request, await draft(request, 'event'), 'SUBMIT', 'APPROVE', 'CONFIRM')
   await page.clock.install({ time: new Date('2099-12-30T23:55:00Z') })
   await page.clock.pauseAt(new Date('2099-12-30T23:56:00Z'))
-  await open(page, task)
+  await open(page, task, true)
   await button(page, '定时发送').click()
   const input = page.locator('#schedule-at')
   const confirm = button(page, '确认定时发送')
@@ -95,7 +96,7 @@ test('a late scheduling suggestion leaves time to scan and offers a separate man
   await expect(confirm).toBeEnabled()
 
   await button(page, '返回').click()
-  await page.clock.fastForward(235_000)
+  await page.clock.fastForward(234_800)
   await button(page, '定时发送').click()
   await expect(input).toHaveValue('')
   await expect(confirm).toBeDisabled()

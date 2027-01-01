@@ -6,14 +6,15 @@ import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
 import { canCreate, type Actor } from './actors'
 import { beginDraftRequest, draftChanges, findDraftRequest, finishDraftRequest } from './pendingDraft'
-import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
+import { ApiError, canEditDraft, channels, fetchJson, hasVisibleText, needsDeadline, readTasks, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
   externalUpdate: boolean, storageUnavailable: boolean
+  remote: boolean, readFamily: (id: string, version: number) => Promise<Task[]>
   templates: Template[], initialId: string, initialChannel: Channel | 'ALL',
   actor: Actor, draft?: Task, previousVersion?: Task, loading: boolean, loadError: string
 }>()
-const emit = defineEmits<{ created: [task: Task], edited: [task: Task], close: [], conflict: [edit?: Task], writing: [task?: Task] }>()
+const emit = defineEmits<{ created: [task: Task, family?: Task[]], edited: [task: Task], close: [], conflict: [edit?: Task], writing: [task?: Task] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
 const original = props.draft
 const title = ref(original?.title ?? '')
@@ -88,14 +89,50 @@ const requestBody = computed(() => variable.value && dateValue.value && !useSnap
   : baseBody.value)
 const recoveryKey = ref('')
 type Pending = Awaited<ReturnType<typeof beginDraftRequest>>
-const review = shallowRef<{ pending: Pending, task: Task, diff: NonNullable<ReturnType<typeof draftChanges>> }>()
+type Replay = { pending: Pending, task: Task, template: Template, content: string }
+const review = shallowRef<Replay>()
+const diff = computed(() => {
+  const saved = review.value
+  if (saved) return draftChanges(saved.pending.body, saved.template, saved.content, saved.task)
+})
 const reviewNotice = ref<HTMLElement>()
-function openReviewedTask() {
-  if (!review.value) return
-  const { pending, task } = review.value
-  review.value = undefined
-  finishDraftRequest(pending)
-  emit('created', task)
+// A replay only identifies the saved task. Its state and linked applications may
+// have changed since that response or while the user was comparing the two drafts.
+async function openReplay(saved: Replay) {
+  const { pending, task, template, content } = saved
+  const previous = review.value
+  error.value = ''
+  recoveryKey.value = pending.key
+  try {
+    const family = props.remote ? await props.readFamily(task.id, task.version)
+      : (await readTasks(() => true, await fetchJson<Task[]>('tasks')))?.tasks
+    const latest = family?.find(t => t.id === task.id)
+    if (!latest || !validSnapshot(latest, task)) throw new Error('暂时无法读取最新任务。')
+    const current = draftChanges(pending.body, template, content, latest)
+    const needsReview = previous
+      ? latest.version !== task.version || latest.status !== task.status ||
+        JSON.stringify(current.sides[1]) !== JSON.stringify(diff.value?.sides[1])
+      : current.changed
+    if (!needsReview) {
+      finishDraftRequest(pending)
+      emit('created', latest, family)
+      return
+    }
+    review.value = { ...saved, task: latest }
+    if (previous) error.value = '核对期间任务已更新，请检查最新状态和内容后再次确认。'
+  } catch (e) {
+    // Keep the key and allow a GET-only retry, including when a task was isolated.
+    review.value = saved
+    error.value = '未能核对最新任务，已保留原请求标识。' + (e as Error).message
+  }
+  await nextTick()
+  reviewNotice.value?.focus()
+}
+async function openReviewedTask() {
+  if (!review.value || busy.value) return
+  busy.value = true
+  try { await openReplay(review.value) }
+  finally { busy.value = false }
 }
 // Missing V1 dates and dates that passed while offline must still allow exact replays.
 watch(requestBody, async (body, _, onCleanup) => {
@@ -145,13 +182,8 @@ async function submit(recover = false) {
     }
     const task = await request<Task>('tasks', { actor, body: pending.body, key: pending.key })
     if (!validSnapshot(task)) throw new ApiError('未收到完整的任务数据。', 0)
-    const diff = pending.replay && draftChanges(pending.body, template, message.content, task)
-    if (diff) {
-      // Keep the key until acknowledgment, including on Back, Escape and reload.
-      review.value = { pending, task, diff }
-      recoveryKey.value = pending.key
-      await nextTick()
-      reviewNotice.value?.focus()
+    if (pending.replay) {
+      await openReplay({ pending, task, template, content: message.content })
       return
     }
     finishDraftRequest(pending)
@@ -189,27 +221,27 @@ async function submit(recover = false) {
 
 <template>
   <Panel :title="review ? '核对已存任务' : original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
-    <section v-if="review" class="draft-review" aria-label="原请求与已存任务的差异">
+    <section v-if="review && diff" class="draft-review" aria-label="原请求与已存任务的差异">
       <p class="notice external-update" ref="reviewNotice" tabindex="-1">
-        已存任务 {{ review.task.id }}（{{ stages[review.task.status] }}）与原请求不同。请核对改动，打开时不会覆盖任务或另建草稿。
+        已存任务 {{ review.task.id }}（{{ stages[review.task.status] }}，版本 {{ review.task.version }}）{{ diff.changed ? '与原请求不同' : '与原请求内容一致' }}。打开前会重新核对，不会覆盖任务或另建草稿。
       </p>
-      <article v-for="side in review.diff.sides" :key="side.label">
+      <article v-for="side in diff.sides" :key="side.label">
         <h3>{{ side.label }} · {{ side.recipients.length }} 位收件人</h3>
-        <strong :class="{ changed: review.diff.titleChanged }">{{ side.title }}</strong>
-        <p :class="{ changed: review.diff.templateChanged }">
+        <strong :class="{ changed: diff.titleChanged }">{{ side.title }}</strong>
+        <p :class="{ changed: diff.templateChanged }">
           {{ channels[side.channel].name }} · {{ choices.find(t => t.id === side.templateId)?.name || side.templateId }} V{{ side.version }}
         </p>
-        <p :class="{ changed: review.diff.contentChanged }">{{ side.content }}</p>
+        <p :class="{ changed: diff.contentChanged }">{{ side.content }}</p>
       </article>
       <article>
         <h3>收件人变化</h3>
-        <p v-if="review.diff.added.length" class="added-recipients">新增 {{ review.diff.added.length }} 位 · {{ review.diff.added.join('、') }}</p>
-        <p v-if="review.diff.removed.length" class="removed-recipients">移除 {{ review.diff.removed.length }} 位 · {{ review.diff.removed.join('、') }}</p>
-        <p v-if="review.diff.reordered">共同收件人的顺序已调整。</p>
-        <p v-else-if="!review.diff.added.length && !review.diff.removed.length">名单及顺序未变。</p>
-        <details :open="review.diff.reordered">
+        <p v-if="diff.added.length" class="added-recipients">新增 {{ diff.added.length }} 位 · {{ diff.added.join('、') }}</p>
+        <p v-if="diff.removed.length" class="removed-recipients">移除 {{ diff.removed.length }} 位 · {{ diff.removed.join('、') }}</p>
+        <p v-if="diff.reordered">共同收件人的顺序已调整。</p>
+        <p v-else-if="!diff.added.length && !diff.removed.length">名单及顺序未变。</p>
+        <details :open="diff.reordered">
           <summary>查看完整名单</summary>
-          <p v-for="side in review.diff.sides" :key="side.label">{{ side.label }} · {{ side.recipients.join(' → ') }}</p>
+          <p v-for="side in diff.sides" :key="side.label">{{ side.label }} · {{ side.recipients.join(' → ') }}</p>
         </details>
       </article>
     </section>
@@ -273,8 +305,8 @@ async function submit(recover = false) {
         <button type="button" class="btn" :disabled="loading" @click="emit('conflict')">重试刷新</button>
       </template>
       <template v-else-if="review">
-        <button type="button" class="btn primary open-reviewed" @click="openReviewedTask">确认打开已存任务</button>
-        <button type="button" class="btn" @click="review = undefined">返回表单</button>
+        <button type="button" class="btn primary open-reviewed" :disabled="busy" @click="openReviewedTask">确认打开已存任务</button>
+        <button type="button" class="btn" :disabled="busy" @click="review = undefined; error = ''">返回表单</button>
       </template>
       <button v-else type="button" class="btn" :disabled="busy || managingGroup || (stale && loading)" @click="emit('close')">
         {{ stale ? '返回核对最新任务' : '取消' }}

@@ -42,7 +42,7 @@ class TaskApi {
     private record AttemptRequest(String previousAttemptId, long version, int generation) {}
     record ScheduleTask(Long version, String scheduledAt) {}
 
-    private static final String RETRY = "retry:";
+    private static final String RETRY = RetryHistory.PREFIX;
     private static final String REVISION = "revision:";
     private static final Pattern KEY = Pattern.compile("[a-zA-Z0-9._-]{1,80}");
     private static final Instant SCHEDULE_LIMIT = Instant.parse("+10000-01-01T00:00:00Z");
@@ -170,9 +170,10 @@ class TaskApi {
         String body = store.write(new AttemptRequest(previous.id(), request.version(), request.generation()));
         // An acknowledged attempt stays replayable even after further generations or date expiry.
         return saved(store.replay(key, body).orElseGet(() -> {
-            Task next = previous.reapply(UUID.randomUUID().toString(), store.checked(originId),
+            Task origin = store.checked(originId);
+            Task next = previous.reapply(UUID.randomUUID().toString(), origin,
                     request.version(), request.generation(), clock.instant(), actor, eventConfirmed(headers));
-            return store.insert(key, body, next);
+            return store.insertApplication(key, body, next, origin);
         }));
     }
 
@@ -184,7 +185,7 @@ class TaskApi {
         // HTTP request keys cannot contain a colon. Preserve the existing retry namespace.
         String key = prefix + source.id();
         String body = store.write(request);
-        return saved(store.replay(key, body).orElseGet(() -> store.insert(key, body, create.apply(source))));
+        return saved(store.replay(key, body).orElseGet(() -> store.insertApplication(key, body, create.apply(source), source)));
     }
 
     private static ResponseEntity<Task> saved(TaskStore.Saved result) {

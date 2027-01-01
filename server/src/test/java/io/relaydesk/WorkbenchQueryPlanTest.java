@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -53,6 +54,10 @@ class WorkbenchQueryPlanTest {
     // Explain the SQL actually issued by the store. A LIMIT alone does not bound H2's index scans.
     private void assertScanBound(String statement, int bound, Object... args) {
         String plan = jdbc.sql("EXPLAIN ANALYZE " + statement).params(args).query(String.class).single();
+        assertPlanScans(plan, bound);
+    }
+
+    private void assertPlanScans(String plan, int bound) {
         var scans = SCANS.matcher(plan);
         assertThat(scans.find()).as(plan).isTrue();
         do {
@@ -105,6 +110,76 @@ class WorkbenchQueryPlanTest {
         assertThat(api.page(params).getBody().rows().get(0).id()).isEqualTo("t1492");
         assertThat(queries).hasSize(2);
         assertScanBound(queries.get(1), 17, "DRAFT", "SMS", 8, 8);
+    }
+
+    @Test
+    void auditPlansSeekSparseStagesAndStopAtThePageBoundaryWhenDense() {
+        drafts(15001);
+        var params = new LinkedMultiValueMap<String, String>();
+        params.set("stage", "AUDIT");
+        jdbc.sql("UPDATE message_task SET summary_stage='PENDING', summary_channel='EMAIL' WHERE seq=1").update();
+        jdbc.sql("ANALYZE").update();
+        var sparse = api.page(params).getBody();
+        assertThat(sparse.all()).isEqualTo(15001);
+        assertThat(sparse.total()).isOne();
+        assertThat(sparse.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t1");
+        assertScanBound(queries.get(1), 2, 8, 0);
+
+        jdbc.sql("UPDATE message_task SET summary_stage='REVIEW' WHERE seq IN (2,4)").update();
+        params.set("size", "2");
+        assertThat(api.page(params).getBody().rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t4", "t2");
+        params.set("page", "99");
+        var last = api.page(params).getBody();
+        assertThat(last.page()).isEqualTo(2);
+        assertThat(last.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t1");
+
+        jdbc.sql("""
+                UPDATE message_task SET summary_stage=CASE WHEN MOD(seq,2)=0 THEN 'PENDING' ELSE 'REVIEW' END
+                WHERE seq > 4
+                """).update();
+        jdbc.sql("ANALYZE").update();
+        queries.clear();
+        params.set("page", "2");
+        var dense = api.page(params).getBody();
+        assertThat(dense.total()).isEqualTo(15000);
+        assertThat(dense.rows()).extracting(WorkbenchApi.Summary::id).containsExactly("t14999", "t14998");
+        assertScanBound(queries.get(1), 5, 2, 2);
+    }
+
+    @Test
+    void emptyFiltersSkipThePageAndOnlySearchTitlesWhenThereAreCandidates() {
+        drafts(100);
+        var params = new LinkedMultiValueMap<String, String>();
+        params.set("channel", "RCS");
+        params.set("page", "5");
+        var empty = api.page(params).getBody();
+        assertThat(empty.total()).isZero();
+        assertThat(empty.page()).isOne();
+        assertThat(empty.rows()).isEmpty();
+        assertThat(empty.all()).isEqualTo(100);
+        assertThat(queries).hasSize(1);
+        queries.clear();
+        params.set("q", "unmatched");
+        assertThat(api.page(params).getBody().total()).isZero();
+        assertThat(queries).hasSize(1);
+        queries.clear();
+        params.set("channel", "SMS");
+        assertThat(api.page(params).getBody().total()).isZero();
+        assertThat(queries).hasSize(2).noneMatch(sql -> sql.contains(" LIMIT "));
+    }
+
+    @Test
+    void familyAndVersionReadsSeekEachRelationshipInsteadOfScanningUnrelatedTasks() {
+        drafts(1500);
+        assertThat(api.familyVersions("t500").getBody()).containsExactly(new WorkbenchApi.FamilyVersion("t500", 1));
+        assertThat(store.family("t500")).extracting(Task::id).containsExactly("t500");
+        var related = queries.stream().filter(sql -> sql.contains("UNION SELECT seq")).toList();
+        assertThat(related).hasSize(2);
+        for (String sql : related) {
+            String plan = jdbc.sql("EXPLAIN ANALYZE " + sql).params(Map.of("id", "t500", "parent", "t500"))
+                    .query(String.class).single();
+            assertPlanScans(plan, 2);
+        }
     }
 
     @Test

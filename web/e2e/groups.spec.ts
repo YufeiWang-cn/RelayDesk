@@ -124,6 +124,67 @@ test('lost group writes are followed by reads only, even when verification needs
   expect(calls).toEqual(['POST', 'GET', 'PUT', 'GET', 'DELETE', 'GET', 'GET'])
 })
 
+for (const interrupted of [false, true]) {
+  test('a lost delete checks its own ID despite unrelated isolation · ' + (interrupted ? 'temporary failures' : 'missing'), async ({ page, request }) => {
+    async function save(name: string, member: string) {
+      const response = await request.post('/api/groups', {
+        headers: actorHeaders('AUTHOR'), data: { name, recipients: [member] },
+      })
+      expect(response.status()).toBe(201)
+      return response.json()
+    }
+    const healthy = await save('正常组 ' + Number(interrupted), 'demo-055')
+    const target = await save('待删组 ' + Number(interrupted), 'demo-066')
+    await openForm(page)
+    const select = page.locator('#group-select')
+    const panel = page.locator('#group-tools')
+    await select.selectOption(target.id)
+    const inputs = page.locator('#recipients')
+    await inputs.fill('demo-044')
+    await page.route('**/api/groups', async route => {
+      const response = await route.fetch()
+      return route.fulfill({ response, headers: { ...response.headers(), 'x-relay-isolated-count': '1' } })
+    })
+    let deletes = 0, reads = 0
+    await page.route('**/api/groups/' + target.id + '**', async route => {
+      if (route.request().method() === 'DELETE') {
+        deletes++
+        expect((await route.fetch()).status()).toBe(200)
+        return route.abort('failed')
+      }
+      expect(route.request().method()).toBe('GET')
+      reads++
+      if (interrupted && reads === 1) return route.abort('failed')
+      if (interrupted && reads === 2) return route.fulfill({ status: 409, json: { message: '已隔离' } })
+      const response = await route.fetch()
+      expect(response.status()).toBe(404)
+      return route.fulfill({ response })
+    })
+    await button(page, '删除分组').click()
+    await button(page, '确认删除').click()
+    if (interrupted) {
+      await expect(panel.getByRole('alert')).toContainText('删除结果待核对')
+      await select.selectOption(healthy.id)
+      await button(page, '加入名单').click()
+      await expect(inputs).toHaveValue('demo-044, demo-055')
+      await button(page, '重试核对').click()
+      await expect(panel.getByRole('alert')).toContainText('数据异常，已隔离')
+      await expect(select).toBeEnabled()
+      await button(page, '重试核对').click()
+    }
+    await expect(panel).toContainText('「' + target.name + '」已删除')
+    await expect(panel).toContainText('已隔离 1 条异常分组')
+    await expect(button(page, '重试核对')).toHaveCount(0)
+    await expect(inputs).toHaveValue(interrupted ? 'demo-044, demo-055' : 'demo-044')
+    await select.selectOption(healthy.id)
+    await expect(button(page, '更新分组')).toBeEnabled()
+    await button(page, '加入名单').click()
+    await expect(inputs).toHaveValue('demo-044, demo-055')
+    expect(deletes).toBe(1)
+    expect(reads).toBe(interrupted ? 3 : 1)
+  })
+}
+
 test('an unchanged read after an uncertain group update keeps writes paused until checked', async ({ page, request }) => {
   const saved = await request.post('/api/groups', {
     headers: actorHeaders('AUTHOR'), data: { name: '未提交的更新', recipients: ['demo-011'] },

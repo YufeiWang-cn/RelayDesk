@@ -63,6 +63,93 @@ test('rapid typing requests only the final query, while filters and clearing are
   expect(reads.slice(1)).toEqual(['?channel=SMS&q=QuarterlyReport', '?channel=SMS'])
 })
 
+test('switching views preserves an explicit refresh in progress', async ({ request, page }) => {
+  await page.clock.install({ time: new Date('2099-01-03T08:30:45Z') })
+  await page.clock.pauseAt(new Date('2099-01-03T08:31:45Z'))
+  await page.goto('/')
+  await expect(page.locator('tbody tr')).toHaveCount(8)
+  const saved = await createDraft(request, randomUUID(), {
+    title: '切换页面保留刷新', templateId: 'arrival', recipients: ['demo-001'],
+  })
+  let release!: () => void, fetched!: () => void, reads = 0
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { fetched = resolve })
+  await page.route('**/api/tasks', async route => {
+    reads++
+    const response = await route.fetch()
+    fetched()
+    await delayed
+    await route.fulfill({ response })
+  })
+  await button(page, '刷新数据').click()
+  await started
+  await button(page, '投递分析').click()
+  await expect(page.locator('[data-metric="tasks"]')).toBeVisible()
+  release()
+  await expect(button(page, '刷新数据')).toBeEnabled()
+  await button(page, '群发任务').click()
+  await expect(page.locator('tbody .task-title small').first()).toHaveText(saved.id)
+  expect(reads).toBe(1)
+})
+
+test('clearing before the delay ends revalidates the last shown path immediately', async ({ request, page }) => {
+  await page.clock.install({ time: new Date('2099-01-03T08:30:45Z') })
+  await page.clock.pauseAt(new Date('2099-01-03T08:31:45Z'))
+  await page.goto('/')
+  await expect(page.locator('tbody tr')).toHaveCount(8)
+  const saved = await createDraft(request, randomUUID(), {
+    title: '清空搜索期间新增', templateId: 'arrival', recipients: ['demo-001'],
+  })
+  const reads: string[] = []
+  page.on('request', req => {
+    if (collection.test(req.url())) reads.push(new URL(req.url()).search)
+  })
+  const search = page.getByRole('searchbox')
+  await search.pressSequentially('a')
+  await page.clock.runFor(35)
+  await search.clear()
+  await expect(page.locator('tbody .task-title small').first()).toHaveText(saved.id)
+  await page.clock.runFor(300)
+  expect(reads).toEqual([''])
+})
+
+test('IME commits and supplementary characters share a trailing search, paste is immediate', async ({ page }) => {
+  await page.clock.install({ time: new Date('2099-01-03T08:30:45Z') })
+  await page.clock.pauseAt(new Date('2099-01-03T08:31:45Z'))
+  await page.goto('/')
+  await expect(page.locator('tbody tr')).toHaveCount(8)
+  const reads: string[] = []
+  page.on('request', req => {
+    if (collection.test(req.url())) reads.push(new URL(req.url()).searchParams.get('q')!)
+  })
+  const search = page.getByRole('searchbox')
+  await search.focus()
+  for (const committed of ['周末', '到站', '提醒']) {
+    await search.evaluate((el: HTMLInputElement, text) => {
+      const value = el.value
+      el.dispatchEvent(new CompositionEvent('compositionstart'))
+      el.value += 'zh'
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+      el.value = value + text
+      el.dispatchEvent(new CompositionEvent('compositionend', { data: text }))
+    }, committed)
+    await page.clock.runFor(35)
+  }
+  for (const emoji of ['😀', '😄']) {
+    await search.pressSequentially(emoji)
+    await page.clock.runFor(35)
+  }
+  expect(reads).toEqual([])
+  await page.clock.runFor(200)
+  await expect.poll(() => reads).toEqual(['周末到站提醒😀😄'])
+  await search.evaluate((el: HTMLInputElement) => {
+    el.value = 'RD-1006'
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }))
+  })
+  await expect(page.locator('tbody .task-title small')).toHaveText(['RD-1006'])
+  expect(reads).toEqual(['周末到站提醒😀😄', 'RD-1006'])
+})
+
 test('summary pagination searches across pages and fetches details only when opened', async ({ page, request }) => {
   const title = '工作台独立分页' + randomUUID().slice(0, 6)
   const items: Task[] = []
@@ -110,6 +197,7 @@ test('one change notification refreshes the current page for an entire group of 
   await page.clock.pauseAt(new Date('2099-12-01T10:01:00Z'))
   await page.goto('/')
   await page.getByRole('searchbox').fill(title)
+  await page.clock.runFor(200)
   await expect(page.locator('.paging')).toContainText('共 8 条')
   const reads: string[] = []
   page.on('request', req => {

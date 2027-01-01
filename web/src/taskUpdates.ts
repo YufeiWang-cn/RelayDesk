@@ -54,7 +54,20 @@ export function useTaskUpdates(current: (id: string) => Version | undefined, che
         const { tasks: family, listToken: captured, reportToken } = await readFamily(id, minimumVersion)
         const members = new Map(family.map(t => [t.id, t]))
         // A task can leave the filter, or a child may never appear on this page.
-        if (before !== listToken() && captured !== listToken() && !await matchesFamily(id, members)) continue
+        if (before !== listToken() && captured !== listToken()) {
+          // A second poll can overtake the version check too. Compare again against
+          // the newest observation, without fetching full bodies for unrelated drafts.
+          let confirmed = false
+          for (let check = 0; check < 3; check++) {
+            const observed = listToken()
+            if (!await matchesFamily(id, members)) break
+            if (observed === listToken()) {
+              confirmed = true
+              break
+            }
+          }
+          if (!confirmed) continue
+        }
         const task = members.get(id)!
         const parent = task.sourceTaskId ?? task.revisionOf
         // A new child or sibling does not increment the version of the task we opened.

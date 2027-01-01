@@ -255,7 +255,7 @@ class ActiveHistoryRecoveryTest {
         Task source = source("source");
         Task a = save(approve(source.retryDraft("a", 5, START, AUTHOR)));
         Task b = save(approve(source.retryDraft("b", 5, START, AUTHOR)));
-        jdbc.sql("UPDATE message_task SET retry_origin = NULL").update();
+        jdbc.sql("UPDATE message_task SET retry_origin = NULL, retry_ref = NULL").update();
         // Both readers see an incomplete legacy index. Force both past the last history check.
         var barrier = new CyclicBarrier(2);
         var concurrent = new TaskStore(jdbc, json) {
@@ -326,7 +326,8 @@ class ActiveHistoryRecoveryTest {
         Task source = source("source");
         Task retry = save(approve(source.retryDraft("retry", 5, START, AUTHOR)).apply(DISPATCH, 4, "", START, AUTHOR));
         ObjectNode data = json.valueToTree(retry);
-        data.put("sourceTaskId", "archived");
+        // Archive the parent, retaining the original retry's independently recorded source.
+        jdbc.sql("DELETE FROM message_task WHERE task_id=?").param(source.id()).update();
         ((ArrayNode) data.get("events")).remove(3);
         restore(retry, data);
         worker.run(null);

@@ -43,6 +43,10 @@ CREATE INDEX IF NOT EXISTS task_issue_seq ON message_task(summary_issue, seq);
 -- Claim an original at the same time as a completed retry. Pre-upgrade history is checked in place.
 ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_sent_for VARCHAR(40);
 CREATE UNIQUE INDEX IF NOT EXISTS task_retry_once ON message_task(retry_sent_for);
+-- The original established at application time survives missing or quarantined display indexes.
+-- NULL requires legacy recovery, '' means the record was created without a retry source.
+ALTER TABLE message_task ADD COLUMN IF NOT EXISTS retry_ref VARCHAR(40);
+CREATE INDEX IF NOT EXISTS task_retry_ref ON message_task(retry_ref, seq);
 CREATE INDEX IF NOT EXISTS task_retry_origin ON message_task(retry_origin);
 CREATE INDEX IF NOT EXISTS task_revision_origin ON message_task(revision_origin);
 

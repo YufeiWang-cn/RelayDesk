@@ -124,6 +124,15 @@ class WorkbenchApiTest {
                 .andExpect(jsonPath("$[?(@.id == 'retry')].version", contains(1)))
                 .andExpect(jsonPath("$[*].receipts").isEmpty())
                 .andExpect(jsonPath("$[*].content").isEmpty());
+        jdbc.sql("UPDATE message_task SET summary_issue='PROJECTION_FAILED' WHERE task_id='rev1'").update();
+        mvc.perform(get("/api/tasks/rev2/family")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", contains("rev2", "source", "retry")));
+        mvc.perform(get("/api/tasks/rev2/family-versions")).andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.containsInAnyOrder("source", "rev2", "retry")));
+        mvc.perform(get("/api/tasks/rev1/family-versions")).andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+        mvc.perform(get("/api/tasks/missing/family-versions")).andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
     }
 
     @Test

@@ -110,6 +110,7 @@ for (const outcome of ['delayed', 'competing', 'never sent'] as const) {
     await page.clock.pauseAt(new Date('2099-01-01T10:01:00Z'))
     await page.goto('/')
     await page.getByRole('searchbox').fill(task.id)
+    await page.clock.runFor(200)
     await open.click()
     await button('定时发送').click()
     await button('确认定时发送').click()

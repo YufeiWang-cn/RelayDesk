@@ -261,6 +261,39 @@ test('a failed channel keeps the controls available for another channel and all 
   await expect(button(page, '全部通道')).toHaveAttribute('aria-pressed', 'true')
 })
 
+for (const failing of ['templates', 'tasks']) {
+  test('manual SMS refresh survives a failed ' + failing + ' request', async ({ page }) => {
+    await page.clock.install({ time: new Date('2099-01-03T08:30:45Z') })
+    await page.clock.pauseAt(new Date('2099-01-03T08:31:45Z'))
+    await page.goto('/')
+    await expect(button(page, '新建任务')).toBeEnabled()
+    await button(page, '投递分析').click()
+    await expect(tasks(page)).toBeVisible()
+    let reports = 0
+    const path = '**/api/delivery-report?channel=SMS'
+    await page.route(path, route => ++reports <= 4 ? route.abort() : route.continue())
+    await button(page, '筛选短信').click()
+    const error = page.getByText('未能更新分析', { exact: false })
+    await expect(error).toBeVisible()
+    for (const delay of [2000, 5000, 15000]) {
+      const failed = page.waitForEvent('requestfailed', r => r.url().endsWith('channel=SMS'))
+      await page.clock.runFor(delay + 1)
+      await failed
+      await expect(page.locator('.delivery-insights')).toHaveAttribute('aria-busy', 'false')
+    }
+    expect(reports).toBe(4)
+    await page.route('**/api/' + failing, route => route.abort(), { times: 1 })
+    const refreshed = page.waitForResponse(path)
+    await button(page, '刷新数据').click()
+    const latest = await (await refreshed).json()
+    await expect(tasks(page)).toHaveText(String(latest.total.tasks))
+    await expect(error).toHaveCount(0)
+    await expect(page.locator('main [role=alert]')).toContainText('无法连接')
+    await expect(button(page, '筛选短信')).toHaveAttribute('aria-pressed', 'true')
+    expect(reports).toBe(5)
+  })
+}
+
 test('reading a completed off-page retry invalidates old exports before polling', async ({ page, request }) => {
   const draft = await createDraft(request, randomUUID(), {
     title: '读取最新回执 ' + randomUUID(), templateId: 'arrival', recipients: ['demo-010', 'demo-020'],
@@ -327,7 +360,11 @@ test('a lost application response pauses advice and CSV until its generation is 
   await expect(page.locator('.remaining-members strong')).toHaveCount(0)
   await button(page, '筛选邮件').click()
   await expect(download).toBeEnabled()
+  // If the automatic verification on reload also fails, manual recovery is still available.
+  const retryRead = page.waitForEvent('requestfailed', r => r.url().endsWith('/' + source.id + '/family'))
+  await page.route('**/api/tasks/' + source.id + '/family', route => route.abort(), { times: 1 })
   await page.reload()
+  await retryRead
   await button(page, '投递分析').click()
   await expect(download).toBeDisabled()
   await button(page, '核对投递任务').click()
@@ -341,6 +378,60 @@ test('a lost application response pauses advice and CSV until its generation is 
     .toEqual(['已有重试申请'])
   expect(writes).toBe(1)
 })
+
+for (const mode of ['reload', 'refresh', 'poll'] as const) {
+  test('verify a lost retry by origin without a second write · ' + mode, async ({ request, page }) => {
+    const draft = await createDraft(request, randomUUID(), {
+      title: '自动核对重试 ' + randomUUID(), templateId: 'arrival', recipients: ['demo-010'],
+    })
+    const source = await advanceTask(request, draft, 'SUBMIT', 'APPROVE', 'CONFIRM', 'DISPATCH')
+    await page.clock.install({ time: new Date('2099-01-03T08:30:45Z') })
+    await page.clock.pauseAt(new Date('2099-01-03T08:31:45Z'))
+    await page.goto('/')
+    await button(page, '投递分析').click()
+    await button(page, '查看原任务 ' + draft.title).click()
+    let writes = 0, checks = 0
+    const hold = gate()
+    await page.route('**/api/tasks/' + source.id + '/retry-draft', async route => {
+      writes++
+      expect((await route.fetch()).status()).toBe(201)
+      await route.abort()
+    })
+    await page.route('**/api/tasks', route => route.abort(), { times: 1 })
+    await button(page, '重试失败项').click()
+    await button(page, '创建重试草稿').click()
+    await expect(button(page, '重试刷新')).toBeEnabled()
+    await page.keyboard.press('Escape')
+    const download = button(page, '导出未送达名单')
+    await expect(download).toBeDisabled()
+    await page.route('**/api/tasks/' + source.id + '/family', async route => {
+      checks++
+      expect(route.request().method()).toBe('GET')
+      const response = await route.fetch()
+      await hold.wait
+      await route.fulfill({ response })
+    })
+    if (mode === 'reload') {
+      await page.reload()
+      await button(page, '投递分析').click()
+    } else if (mode === 'refresh') await button(page, '刷新数据').click()
+    else await page.clock.runFor(2501)
+    await expect.poll(() => checks).toBe(1)
+    await expect(button(page, '刷新数据')).toBeEnabled()
+    await button(page, '刷新数据').click()
+    await expect(button(page, '刷新数据')).toBeEnabled()
+    await expect(download).toBeDisabled()
+    hold.release()
+    await expect(button(page, '核对投递任务')).toHaveCount(0)
+    await expect(download).toBeEnabled()
+    const saved = page.waitForEvent('download')
+    await download.click()
+    const file = await readFile(await (await saved).path(), 'utf8')
+    expect(file.split(/\r?\n/).filter(row => row.startsWith(source.id + ',')).map(row => row.split(',')[4]))
+      .toEqual(['已有重试申请'])
+    expect([writes, checks]).toEqual([1, 1])
+  })
+}
 
 test('midnight failures keep read-only totals and recover without a task write', async ({ page }) => {
   await page.clock.install({ time: new Date('2099-12-30T23:58:00Z') })

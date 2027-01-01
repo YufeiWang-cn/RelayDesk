@@ -33,8 +33,8 @@ class TaskStore {
     static final int BATCH_SIZE = 100;
     record Saved(Task task, boolean created) {}
     record IndexedTask(String id, long revision, OffsetDateTime due, String snapshot, Projection projection,
-                       String issue, long indexRevision, SnapshotIsolation.Source source, String sentFor,
-                       List<SnapshotIsolation.Peer> peers) {}
+                       String issue, long indexRevision, SnapshotIsolation.Source source, String retryRef, String sentFor,
+                       List<RetryHistory.Peer> peers) {}
     record Projection(String title, String channel, String stage, OffsetDateTime created, Integer size,
                       String retryOrigin, String revisionOrigin, Boolean reportCandidate) {
         static Projection of(Task task) {
@@ -53,18 +53,18 @@ class TaskStore {
     private static final String COLUMNS = """
             task_id, revision, scheduled_at, snapshot, summary_title, summary_channel, summary_stage,
             summary_created, summary_size, retry_origin, revision_origin, report_candidate, summary_issue, index_revision,
-            CASE WHEN retry_origin IS NOT NULL THEN
+            CASE WHEN retry_ref <> '' THEN
                 (SELECT original.snapshot FROM message_task original
-                 WHERE original.task_id = message_task.retry_origin AND original.summary_issue IS NULL)
+                 WHERE original.task_id = message_task.retry_ref AND original.summary_issue IS NULL)
             END AS source_snapshot,
-            CASE WHEN retry_origin IS NOT NULL THEN
+            CASE WHEN retry_ref <> '' THEN
                 (SELECT original.revision FROM message_task original
-                 WHERE original.task_id = message_task.retry_origin AND original.summary_issue IS NULL)
-            END AS source_revision, retry_sent_for,
-            CASE WHEN retry_origin IS NOT NULL AND COALESCE(summary_stage, '') NOT IN
+                 WHERE original.task_id = message_task.retry_ref AND original.summary_issue IS NULL)
+            END AS source_revision, retry_ref, retry_sent_for,
+            CASE WHEN retry_ref <> '' AND COALESCE(summary_stage, '') NOT IN
                     ('COMPLETED', 'CANCELLED', 'EXPIRED', 'REJECTED') THEN
                 ARRAY(SELECT ROW(peer.task_id, peer.revision, peer.snapshot, peer.summary_issue, peer.retry_sent_for)
-                      FROM message_task peer WHERE peer.retry_origin = message_task.retry_origin
+                      FROM message_task peer WHERE peer.retry_ref = message_task.retry_ref
                       AND peer.task_id <> message_task.task_id)
             END AS retry_peers
             """;
@@ -99,13 +99,19 @@ class TaskStore {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final SnapshotIsolation isolation;
+    private final RetryHistory history;
     private Long isolatedBefore;
     private Long missingTimerBefore;
 
     TaskStore(JdbcClient jdbc, ObjectMapper json) {
         this.jdbc = jdbc;
         this.json = json;
-        this.isolation = new SnapshotIsolation(json, jdbc);
+        this.history = new RetryHistory(jdbc, json);
+        this.isolation = new SnapshotIsolation(json, jdbc, history);
+    }
+
+    void restoreRetryReferences() {
+        history.restoreReferences();
     }
 
     List<Task> list() {
@@ -180,17 +186,25 @@ class TaskStore {
                 }).optional();
     }
 
+    Saved insertApplication(String key, String body, Task task, Task origin) {
+        if (task.sourceTaskId() != null && !isolation.canInsertRetry(task, origin)) {
+            // A concurrent request may have won since TaskApi's initial replay lookup.
+            return replay(key, body).orElseThrow(() -> new IllegalStateException("重试历史冲突，请先核对原任务和历次申请"));
+        }
+        return insert(key, body, task);
+    }
+
     Saved insert(String key, String body, Task task) {
         var view = Projection.of(task);
         try {
             jdbc.sql("""
                     INSERT INTO message_task (task_id, request_key, request_body, revision, snapshot, scheduled_at,
                         summary_title, summary_channel, summary_stage, summary_created, summary_size, retry_origin, revision_origin,
-                        report_candidate, retry_sent_for)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        report_candidate, retry_sent_for, retry_ref)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """).params(task.id(), key, body, task.version(), write(task), dueTime(task), view.title(),
                             view.channel(), view.stage(), view.created(), view.size(), view.retryOrigin(), view.revisionOrigin(),
-                            view.reportCandidate(), sentFor(task)).update();
+                            view.reportCandidate(), sentFor(task), Objects.toString(task.sourceTaskId(), "")).update();
             changed(affectsReport(task));
             return new Saved(task, true);
         } catch (DuplicateKeyException duplicate) {
@@ -219,7 +233,7 @@ class TaskStore {
         if (claim != null) {
             // A successor may have appeared since the manual action or timer read this plan.
             var entry = lookup(task.id());
-            if (entry.revision() != expectedVersion) return false;
+            if (entry.revision() != expectedVersion || history.disputed(claim)) return false;
             var check = isolation.forRepair(entry);
             if (check.error() != null || !claim.equals(check.task().sourceTaskId())
                     || check.task().generation() != task.generation()) return false;
@@ -284,19 +298,19 @@ class TaskStore {
                         rs.getString("retry_origin"), rs.getString("revision_origin"), rs.getObject("report_candidate", Boolean.class)),
                 rs.getString("summary_issue"), rs.getLong("index_revision"),
                 SnapshotIsolation.Source.from(rs.getString("source_snapshot"), rs.getLong("source_revision")),
-                rs.getString("retry_sent_for"), peers(rs));
+                rs.getString("retry_ref"), rs.getString("retry_sent_for"), peers(rs));
     }
 
     // H2 exposes each ROW inside the correlated ARRAY as a single-row JDBC result set.
     // Null means the index did not suggest an active retry. Inspect a conflicting snapshot separately.
-    private static List<SnapshotIsolation.Peer> peers(ResultSet rs) throws SQLException {
+    private static List<RetryHistory.Peer> peers(ResultSet rs) throws SQLException {
         var array = rs.getArray("retry_peers");
         if (array == null) return null;
         try {
-            var peers = new ArrayList<SnapshotIsolation.Peer>();
+            var peers = new ArrayList<RetryHistory.Peer>();
             for (Object value : (Object[]) array.getArray()) {
                 try (ResultSet peer = (ResultSet) value) {
-                    if (peer.next()) peers.add(SnapshotIsolation.Peer.read(peer));
+                    if (peer.next()) peers.add(RetryHistory.Peer.read(peer));
                 }
             }
             return peers;
@@ -367,10 +381,8 @@ class TaskStore {
         String parent = origin == null ? id : origin;
         var tasks = new ArrayList<Task>();
         tasks.add(current);
-        return jdbc.sql("SELECT " + COLUMNS + """
-                FROM message_task WHERE task_id <> ? AND
-                  (task_id = ? OR retry_origin IN (?, ?) OR revision_origin IN (?, ?)) ORDER BY seq
-                """).params(id, parent, id, parent, id, parent).query(rs -> {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM message_task WHERE task_id <> :id AND "
+                + TaskFamily.MATCH + " ORDER BY seq").param("id", id).param("parent", parent).query(rs -> {
             while (rs.next()) {
                 var result = isolation.read(indexed(rs));
                 if (result.error() == null) tasks.add(result.task());
@@ -385,7 +397,7 @@ class TaskStore {
         return jdbc.sql("SELECT " + COLUMNS + """
                 FROM message_task
                 WHERE report_candidate IS NOT FALSE OR summary_stage IN ('COMPLETED', 'EXPIRED')
-                    OR retry_origin IS NOT NULL OR summary_stage IS NULL OR summary_issue IS NOT NULL
+                    OR retry_origin IS NOT NULL OR retry_ref <> '' OR summary_stage IS NULL OR summary_issue IS NOT NULL
                 ORDER BY seq DESC
                 """).query(rs -> {
             int isolated = 0;
@@ -419,7 +431,11 @@ class TaskStore {
                             && verifiedTimer(entry, check.task())
                             ? SnapshotIsolation.Code.SUMMARY_WRITE_FAILED : SnapshotIsolation.Code.PROJECTION_FAILED;
                 }
-                if (error != null) items.add(new SnapshotIsolation.Item(entry.id(), error));
+                if (error != null) {
+                    var related = error == SnapshotIsolation.Code.RETRY_HISTORY_CONFLICT
+                            ? history.relatedIds(entry) : List.<String>of();
+                    items.add(new SnapshotIsolation.Item(entry.id(), error, related));
+                }
             }
         }
         return new SnapshotIsolation.Report(items.size(), List.copyOf(items));
@@ -485,16 +501,22 @@ class TaskStore {
     private void reconcileDueTime(IndexedTask entry, Task task) {
         OffsetDateTime due = dueTime(task);
         Projection view = Projection.of(task);
-        if (entry.issue() != null || !Objects.equals(due, entry.due()) || !view.equals(entry.projection())) {
+        String claim = sentFor(task);
+        if (entry.issue() != null || !Objects.equals(due, entry.due()) || !view.equals(entry.projection())
+                || !Objects.equals(claim, entry.sentFor())) {
             try {
                 if (jdbc.sql("""
                         UPDATE message_task SET scheduled_at = ?, summary_title = ?, summary_channel = ?, summary_stage = ?,
                             summary_created = ?, summary_size = ?, retry_origin = ?, revision_origin = ?, report_candidate = ?,
-                            summary_issue = NULL, index_revision = index_revision + 1
+                            retry_sent_for = ?, summary_issue = NULL, index_revision = index_revision + 1
                         """ + SAME_SOURCE).params(due, view.title(), view.channel(), view.stage(), view.created(), view.size(),
-                                view.retryOrigin(), view.revisionOrigin(), view.reportCandidate(), entry.id(), entry.revision(),
+                                view.retryOrigin(), view.revisionOrigin(), view.reportCandidate(), claim, entry.id(), entry.revision(),
                                 entry.indexRevision(), entry.snapshot())
                         .update() != 1) return;
+            } catch (DuplicateKeyException conflict) {
+                if (claim == null) throw conflict;
+                hideIsolated(entry, SnapshotIsolation.Code.RETRY_HISTORY_CONFLICT);
+                throw conflict;
             } catch (RuntimeException failure) {
                 hideIsolated(entry, verifiedTimer(entry, task)
                         ? SnapshotIsolation.Code.SUMMARY_WRITE_FAILED : SnapshotIsolation.Code.PROJECTION_FAILED);

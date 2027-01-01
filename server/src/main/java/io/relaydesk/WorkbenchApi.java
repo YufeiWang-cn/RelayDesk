@@ -110,10 +110,8 @@ class WorkbenchApi {
                 WHERE task_id = ? AND summary_issue IS NULL
                 """).param(id).query(String.class).optional().orElse(null);
         if (parent == null) return fresh(List.of());
-        return fresh(jdbc.sql("""
-                SELECT task_id, revision FROM message_task WHERE summary_issue IS NULL AND
-                  (task_id IN (?, ?) OR retry_origin IN (?, ?) OR revision_origin IN (?, ?))
-                """).params(id, parent, id, parent, id, parent)
+        return fresh(jdbc.sql("SELECT task_id, revision FROM message_task WHERE summary_issue IS NULL AND "
+                + TaskFamily.MATCH).param("id", id).param("parent", parent)
                 .query((rs, i) -> new FamilyVersion(rs.getString(1), rs.getLong(2))).list());
     }
 
@@ -149,14 +147,20 @@ class WorkbenchApi {
         String token = store.changeToken();
         String reportToken = store.reportToken();
         Counts counts = counts(stage, channel);
-        int total = searching ? jdbc.sql("SELECT COUNT(*) FROM message_task" + where).params(args)
+        int total = searching && counts.matching() > 0 ? jdbc.sql("SELECT COUNT(*) FROM message_task" + where).params(args)
                 .query(Integer.class).single() : counts.matching();
-        page = Math.min(page, Math.max(1, (total - 1) / size + 1));
+        if (total == 0) return fresh(new Page(List.of(), 1, 0, counts.all(), counts.audit(), counts.approved(),
+                counts.completed(), counts.isolated(), counts.pending(), token, reportToken));
+        page = Math.min(page, (total - 1) / size + 1);
         args.add(size);
         args.add((page - 1) * size);
-        // Include each index's constant leading key in the sort. Ordering by seq alone makes H2 sort all matches.
+        // AUDIT spans two stages. Prefer sorting that subset if it has fewer rows than an
+        // ordered scan of the visible index is expected to visit up to this page.
         boolean byStage = stage != null && !"AUDIT".equals(stage);
-        String index = byStage ? "task_stage_seq" : "task_state_seq";
+        long through = Math.min(total, (long) page * size);
+        boolean sparseAudit = "AUDIT".equals(stage) && (long) counts.audit() * total < through * counts.all();
+        String index = byStage || sparseAudit ? "task_stage_seq" : "task_state_seq";
+        // Include only a constant leading key in the sort. PENDING and REVIEW must interleave by seq.
         String order = byStage ? "summary_stage DESC, seq DESC" : "summary_state DESC, seq DESC";
         var rows = jdbc.sql("""
                 SELECT task_id, revision, summary_title, summary_channel, summary_stage,

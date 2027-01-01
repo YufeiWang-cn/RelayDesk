@@ -31,3 +31,17 @@ test('a quarantined task is visible as a warning until a successful recheck', as
   await expect(page.locator('tbody tr')).toHaveCount(1)
   expect(diagnostics).toBe(1)
 })
+
+test('conflicting retry receipts name both originals for reconciliation', async ({ page }) => {
+  await page.route('**/api/tasks', async route => {
+    const response = await page.request.get('/api/tasks')
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-relay-isolated-count': '1' } })
+  })
+  await page.route('**/api/task-diagnostics', route => route.fulfill({ json: {
+    isolatedCount: 1, items: [{ id: 'retry', code: 'RETRY_HISTORY_CONFLICT', relatedIds: ['RD-1004', 'RD-1005'] }],
+  } }))
+  await page.goto('/')
+  const warning = page.getByRole('region', { name: '任务数据检查' })
+  await warning.locator('summary').click()
+  await expect(warning.locator('li')).toContainText('核对首发编号 RD-1004、RD-1005')
+})

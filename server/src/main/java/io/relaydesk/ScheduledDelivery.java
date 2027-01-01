@@ -37,6 +37,8 @@ class ScheduledDelivery implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        startupComplete = false;
+        store.restoreRetryReferences();
         store.forEachIndexedTask(entry -> {
             try {
                 store.reconcileDueTime(entry);
@@ -55,6 +57,10 @@ class ScheduledDelivery implements ApplicationRunner {
     }
 
     @Scheduled(fixedDelay = 2000)
+    void dispatchWhenReady() {
+        if (startupComplete) tick();
+    }
+
     void tick() {
         drain(System::nanoTime);
     }
