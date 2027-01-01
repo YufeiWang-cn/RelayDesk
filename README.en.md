@@ -182,7 +182,7 @@ The browser loads one page of summaries at a time and fetches related records wh
 
 | Module | Responsibility |
 | --- | --- |
-| [Language selection](web/src/i18n.ts) · [Built-in content](web/src/localizedContent.ts) | Translate labels at display time. The console and server share [sample titles](server/src/main/resources/sample-titles.json) so searches accept the original or English name. |
+| [Language selection](web/src/i18n.ts) · [Built-in content](web/src/localizedContent.ts) | Translate labels at display time. The console and server share [sample titles](server/src/main/resources/sample-titles.json) and a [bilingual template catalog](server/src/main/resources/template-catalog.json). Search accepts the original or English name. Custom text and differing archived snapshots keep their original wording. |
 | [Console state](web/src/taskState.ts) · [Page coordination](web/src/taskDesk.ts) | Keep paged summaries, the legacy full list and related details separate. Handle dialogs, polling and report updates independently. |
 | [Startup checks](server/src/main/java/io/relaydesk/StartupReadiness.java) · [Task commands](server/src/main/java/io/relaydesk/TaskCommands.java) | Wait for readiness, check the role, version and request ID, then call the task model. |
 | [Console queries](server/src/main/java/io/relaydesk/WorkbenchQueries.java) · [Task reads](server/src/main/java/io/relaydesk/TaskQueries.java) | Plan queries and load related records. Count and page through tasks in the same read-only transaction. |
@@ -210,7 +210,7 @@ While the list or report is visible with no dialog open, the browser checks a ch
 
 ## Build and verify
 
-Pushes to `main` and pull requests trigger launcher checks, a console build, Java tests and Chromium tests against the packaged application. Ubuntu and both macOS architectures use temporary directories to test startup, shutdown, the browser URL and H2 persistence after a restart.
+Pushes to `main` and pull requests trigger launcher checks, a console build, Java tests and Chromium tests against the packaged application. Ubuntu 24.04, Debian 12 and macOS jobs on x64 and ARM64 use temporary directories to test startup, shutdown, readiness, the browser URL and H2 persistence after a restart. Debian runs in native containers sharing the Ubuntu host kernel.
 
 To build the Vue 3 console and Spring Boot service as one JAR and run the complete browser suite, start in the repository root.
 

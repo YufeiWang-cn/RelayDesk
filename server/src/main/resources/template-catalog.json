@@ -1,0 +1,40 @@
+[
+  {
+    "id": "arrival", "version": 1, "channel": "SMS",
+    "name": "包裹到站提醒", "nameEn": "Parcel pickup reminder",
+    "content": "你的包裹已送达自提点。请在开放时间内凭取件码领取。",
+    "contentEn": "Your parcel has arrived at the pickup point. Bring your pickup code during opening hours."
+  },
+  {
+    "id": "weekly", "version": 1, "channel": "EMAIL",
+    "name": "每周精选周报", "nameEn": "Weekly highlights",
+    "content": "本周精选已更新。打开工作台，查看你关注的专题与下周活动日历。",
+    "contentEn": "This week’s highlights are ready. Open your workspace to see the topics you follow and next week’s events."
+  },
+  {
+    "id": "exhibition", "version": 1, "channel": "RCS",
+    "name": "展览预约邀请", "nameEn": "Exhibition invitation",
+    "content": "周末影像展开放预约。点击预约卡片，选择适合你的观展时段。",
+    "contentEn": "Reservations for the weekend photo exhibition are open. Select a time on the reservation card."
+  },
+  {
+    "id": "event", "version": 2, "channel": "SMS",
+    "dateVariable": { "key": "eventDate", "label": "活动日期" },
+    "name": "活动报名确认", "nameEn": "Event registration",
+    "content": "报名成功。活动开始前半小时开放签到，请提前准备好电子入场券。",
+    "contentEn": "Registration confirmed. Check-in opens 30 minutes before the event. Have your digital ticket ready."
+  },
+  {
+    "id": "welcome", "version": 1, "channel": "EMAIL",
+    "name": "新成员欢迎信", "nameEn": "Welcome message",
+    "content": "欢迎加入社区！请从新手指南开始，了解如何创建第一个收藏夹。",
+    "contentEn": "Welcome to the community! See the getting started guide to create your first collection."
+  },
+  {
+    "id": "survey", "version": 2, "channel": "RCS",
+    "dateVariable": { "key": "deadline", "label": "调研截止日期" },
+    "name": "体验反馈邀请", "nameEn": "Feedback invitation",
+    "content": "感谢参与本次体验。请选择评价卡片中的选项，分享你的使用感受。",
+    "contentEn": "Thank you for taking part. Choose an option on the feedback card to tell us about your experience."
+  }
+]

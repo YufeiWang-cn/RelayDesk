@@ -28,6 +28,8 @@ npm -v
 | macOS Intel、Apple Silicon | Node 22 要求 macOS 11 或以上。Intel 选 x64，Apple Silicon 选 arm64 或 aarch64。 |
 | Linux x64、arm64 | 建议 Ubuntu 22.04 及以上或 Debian 12 及以上。Node 22 的常规 GNU/Linux 发行包要求内核 4.18、glibc 2.28、libstdc++ 6.0.25 或更高版本。请检查发行版自带的 Node 版本。 |
 
+在 Linux 上依次运行 `uname -m`、`node -p "process.arch"` 和 `mvn -v`。x64 对应 `x86_64`、`x64`、`amd64`，ARM64 对应 `aarch64`、`arm64`、`aarch64`。最后一项请查看 Maven 使用的 Java 架构。参见[启动验证](verification.md)。
+
 ## 启动和停止
 
 | 平台 | 在项目根目录操作 | 指定英文的终端命令 |

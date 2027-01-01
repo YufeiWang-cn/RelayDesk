@@ -28,6 +28,8 @@ The following limits apply to [official Node.js 22 binaries](https://github.com/
 | macOS Intel and Apple Silicon | Node 22 requires macOS 11 or later. Use x64 for Intel and arm64 or aarch64 for Apple Silicon. |
 | Linux x64 and arm64 | We recommend Ubuntu 22.04 or later or Debian 12 or later. Standard GNU/Linux builds of Node 22 need at least kernel 4.18, glibc 2.28 and libstdc++ 6.0.25. Check the version of Node included with the distribution. |
 
+On Linux, run `uname -m`, `node -p "process.arch"` and `mvn -v`. Expect `x86_64`, `x64`, `amd64` on x64 and `aarch64`, `arm64`, `aarch64` on ARM64. For the last value, check the Java architecture reported by Maven. See the [launch checks](verification.en.md).
+
 ## Start and stop
 
 | Platform | From the project root | Start in English |

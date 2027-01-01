@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
@@ -41,6 +42,8 @@ function consoleManifest(): Plugin {
 }
 
 export default defineConfig({
+  // Keep the project root and Rollup's resolved HTML path on the same drive through Windows junctions.
+  root: realpathSync(fileURLToPath(new URL('.', import.meta.url))),
   plugins: [vue(), consoleManifest()],
   server: {
     host: '127.0.0.1',

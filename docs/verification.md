@@ -22,8 +22,10 @@ mvn -f server/pom.xml "-Dtest=TaskApiTest#multipleJsonRootsCannotExecuteEvenTheF
 npm --prefix web run test:e2e -- walkthrough.spec.ts
 
 # 验证中英文切换、内置模板搜索、两级审批、排期、投递、导出与重试
-npm --prefix web run test:e2e -- language.spec.ts
+npm --prefix web run test:e2e -- language.spec.ts templateCatalog.spec.ts
 ```
+
+[双语模板验证](../web/e2e/templateCatalog.spec.ts)逐项比对 `/api/templates` 与[共享目录](../server/src/main/resources/template-catalog.json)，检查六个模板的中英文名称和正文、V1 原文与 V2 日期。遇到未知编号、未知版本、日期不一致或自定义内容，必须保留原文。单独修改目录后，旧前端产物也应被打包校验拒绝。
 
 [五人演练](../web/e2e/walkthrough.spec.ts) 使用本地服务，按演练前后的差值核对短信统计。首发应增加 4 次尝试、3 次送达、1 次失败，另有 1 位被拦截。重试后应增加 1 次恢复，首发失败 CSV 的内容应逐字节保持不变。
 
@@ -37,7 +39,13 @@ npm --prefix web run test:e2e -- language.spec.ts
 
 ## 启动和模块边界
 
-在 Windows 上从项目外调用 [start.cmd](../start.cmd)，在 macOS 上运行 [start.command](../start.command)，在 Linux 上执行 [start.sh](../start.sh)。用独立工作区和空闲端口，依次检查中英文提示、就绪地址、重复启动、Ctrl+C 停止和重启后保留分组。详细步骤见[启动说明](launch.md)。Ubuntu 和 macOS 的自动化检查用[临时副本](../scripts/check-launch.sh)捕获浏览器目标地址，避免打开桌面窗口。
+在 Windows 上从项目外调用 [start.cmd](../start.cmd)，在 macOS 上运行 [start.command](../start.command)，在 Linux 上执行 [start.sh](../start.sh)。用独立工作区和空闲端口，依次检查中英文提示、就绪地址、重复启动、Ctrl+C 停止和重启后保留分组。详细步骤见[启动说明](launch.md)。Ubuntu、Debian 和 macOS 的自动化检查用[临时副本](../scripts/check-launch.sh)捕获浏览器目标地址，避免打开桌面窗口。
+
+**Linux 启动检查**　对照同一提交的 `unix-launcher` 和 `debian-launcher` 日志，确认两组任务都覆盖 `ubuntu-24.04`（x64）与 `ubuntu-24.04-arm`（ARM64）。Debian 12 使用原生架构的 `node:22-bookworm` 容器，与 Ubuntu 主机共享内核。验证范围包括发行版工具链和运行环境，未覆盖独立 Debian 内核及桌面交互。
+
+1. 核对运行器、内核、Node.js 和 Java 架构一致。分别用两种语言验证启动提示，在包含空格和中文的目录执行 `start.sh --build-only --lang=en`。
+2. 用 `start.sh --lang=en` 启动，核对 `/api/readiness` 返回 `application=RelayDesk` 和 `ready=true`，检查首页包含 RelayDesk 和 `id="app"`，浏览器目标地址带有 `?lang=en`。
+3. 新建分组后停服，再以 `--no-browser --lang=zh` 启动。再次核对就绪状态，确认分组可读取、未打开新页面、构建标记未变化。
 
 **Windows 原生启动检查**　在同一提交的 [GitHub Actions](../.github/workflows/verify.yml) 日志中，分别核对 `windows-latest`（x64）和 `windows-11-arm`（ARM64）两个任务。
 

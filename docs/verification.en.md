@@ -22,8 +22,10 @@ mvn -f server/pom.xml "-Dtest=TaskApiTest#multipleJsonRootsCannotExecuteEvenTheF
 npm --prefix web run test:e2e -- walkthrough.spec.ts
 
 # Test language switching, template search, both reviews, scheduling, delivery, exports and retries.
-npm --prefix web run test:e2e -- language.spec.ts
+npm --prefix web run test:e2e -- language.spec.ts templateCatalog.spec.ts
 ```
+
+[Bilingual template checks](../web/e2e/templateCatalog.spec.ts) compare `/api/templates` with the [shared catalog](../server/src/main/resources/template-catalog.json) for all six names and messages in both languages, including the original V1 text and V2 dates. Unknown IDs, unknown versions, mismatched dates and custom wording must keep their original text. A catalog change alone should invalidate stale console builds.
 
 The [five-recipient walkthrough](../web/e2e/walkthrough.spec.ts) compares SMS totals on the local service before and after the test. Expect four first attempts, three deliveries, one failure and one blocked recipient. The retry should add one recovery. The CSV of original failures must remain byte-for-byte identical.
 
@@ -39,7 +41,13 @@ Build into a separate preview directory. The regular output manifest must stay u
 
 ## Startup and module boundaries
 
-From outside the project directory, invoke [start.cmd](../start.cmd) on Windows, [start.command](../start.command) on macOS or [start.sh](../start.sh) on Linux. Use a separate workspace and a free port. Check prompts in both languages, the URL shown when ready, a second launch, shutdown with Ctrl+C and group persistence after a restart. See [platform setup](launch.en.md) for details. The Ubuntu and macOS checks use a [temporary copy](../scripts/check-launch.sh) to capture the browser URL without opening a desktop window.
+From outside the project directory, invoke [start.cmd](../start.cmd) on Windows, [start.command](../start.command) on macOS or [start.sh](../start.sh) on Linux. Use a separate workspace and a free port. Check prompts in both languages, the URL shown when ready, a second launch, shutdown with Ctrl+C and group persistence after a restart. See [platform setup](launch.en.md) for details. The Ubuntu, Debian and macOS checks use a [temporary copy](../scripts/check-launch.sh) to capture the browser URL without opening a desktop window.
+
+**Linux launch checks.** Compare the `unix-launcher` and `debian-launcher` logs for the same commit. Both should cover `ubuntu-24.04` (x64) and `ubuntu-24.04-arm` (ARM64). Debian 12 uses a native `node:22-bookworm` container sharing the Ubuntu host kernel. This exercises the distribution’s tools and runtime. A standalone Debian kernel and desktop interaction remain outside this check.
+
+1. Check that the runner, kernel, Node.js and Java architectures agree. Test the launcher prompts in both languages and run `start.sh --build-only --lang=en` in a directory with spaces and Chinese characters.
+2. Start with `start.sh --lang=en`. Verify that `/api/readiness` returns `application=RelayDesk` and `ready=true`, the home page includes RelayDesk and `id="app"`, and the browser URL includes `?lang=en`.
+3. Create a group, stop the service and restart with `--no-browser --lang=zh`. Check readiness again. The saved group should still be available, with no new browser launch and no change to the build marker.
 
 **Native Windows launch checks.** In the [GitHub Actions](../.github/workflows/verify.yml) logs for the same commit, check both `windows-latest` (x64) and `windows-11-arm` (ARM64).
 

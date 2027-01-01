@@ -9,7 +9,7 @@ import { canCreate, type Actor } from './actors'
 import { beginDraftRequest, draftChanges, findDraftRequest, finishDraftRequest } from './pendingDraft'
 import { t } from './i18n'
 import { useTaskNotice } from './taskNotice'
-import { taskContent, taskTitle, templateName, variableLabel } from './relay'
+import { taskContent, taskTitle, templateContent, templateName, variableLabel } from './relay'
 import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
@@ -59,8 +59,12 @@ const preview = computed(() => {
   return { channel: item.channel, content: item.content + suffix, version: item.version }
 })
 const displayPreview = computed(() => {
-  if (!preview.value) return ''
-  return taskContent({ templateId: templateId.value, content: preview.value.content })
+  if (original && useSnapshot.value) return taskContent(original)
+  const item = selected.value
+  if (!item || !preview.value) return ''
+  if (!item.dateVariable || !dateValue.value) return templateContent(item)
+  return taskContent({ templateId: item.id, templateVersion: item.version, channel: item.channel,
+    content: preview.value.content, variables: { [item.dateVariable.key]: dateValue.value } })
 })
 function templateLabel(id: string) {
   const item = choices.value.find(template => template.id === id)
@@ -254,7 +258,7 @@ async function submit(recover = false) {
         <h3>{{ t(side.label) }} · {{ t('{n} 位收件人', { n: side.recipients.length }) }}</h3>
         <strong :class="{ changed: diff.titleChanged }">{{ side.title }}</strong>
         <p :class="{ changed: diff.templateChanged }">
-          {{ channels[side.channel].name }} · {{ templateLabel(side.templateId) }} V{{ side.version }}
+          {{ channels[side.channel].name }} · {{ templateLabel(side.templateId) }} V{{ side.templateVersion }}
         </p>
         <p :class="{ changed: diff.contentChanged }">{{ taskContent(side) }}</p>
       </article>

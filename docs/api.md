@@ -124,6 +124,7 @@ curl -fsS "$base/delivery-report?channel=SMS"
 
 - `X-Relay-View: summary` 启用服务端筛选和分页。可传 `q`（名称或编号的子串，内置样例也可输入英文显示名称）、`channel`、`stage`（含合并两级审核的 `AUDIT`）、`page`（从 1 开始）、`size`（默认 8，范围 1–100）。缺少筛选条件表示全部。超出末页自动回到最后一个有效页，无结果时页码为 1。摘要模式的大小由 `size` 决定。
 - 切换工作台语言仅改变界面。接口仍返回原始任务名、模板正文、意见、跟进文案和错误信息。客户端用状态码处理流程，在展示时翻译已知提示。导出文件沿用原有列名、顺序及状态码。
+- `GET /api/templates` 的 `name` 和 `content` 保持原文。工作台使用[双语模板目录](../server/src/main/resources/template-catalog.json)显示译文，核对已保存的任务时使用 `templateId`、`templateVersion`、通道、变量和原始正文。未知版本或不匹配的正文按原样展示。
 - `rows` 按创建序号倒序，每行提供 `id`、`version`、`title`、`channel`、`status`、`createdAt`、`scheduledAt` 和 `recipientCount`，重试和修订另有来源字段 `sourceTaskId`、`revisionOf`。正文、名单和事件只在读取完整任务时返回。`page` 和 `total` 对应当前筛选，全局计数 `all`、`audit`、`approved` 和 `completed` 只包含可用摘要。`pending` 为尚未核验或摘要字段不完整的记录数（包括已排期但缺少时间索引的记录），`isolated` 为已确认异常的记录数。二者均不计入 `all`。快照与摘要在同一条 SQL 中更新。
 - `GET /api/task-changes` 返回当前 `token`。与摘要的标识不同就重新读取当前页。标识仅用于相等比较，进程重启后会变化。写操作仍须使用任务自身的版本号。
 - 摘要中的 `reportToken` 单独表示投递统计、重试跟进或恢复状态有更新。普通草稿创建、编辑、送审不会改变该标识。调用方仍应在 UTC 日期切换或手动刷新时重新查询统计。统计读取前后标识一致时，报表响应会携带 `X-Relay-Report-Token`。同通道、同一 UTC 日期内，若标识与摘要相同且没有新的本地操作，可复用这份统计。响应头缺失时不能据此跳过刷新。

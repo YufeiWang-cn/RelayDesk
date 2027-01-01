@@ -4,7 +4,7 @@
 
 Select **English** or **简体中文** (Simplified Chinese) in the upper-right corner of the console. The current language is highlighted. On narrow screens the Chinese label shortens to **中文**. You can also switch languages in a dialog’s title bar. The button shows the language you can switch to.
 
-Your browser remembers your choice for this address if local storage is available. If storage is disabled, you can still switch languages on the current page. You can also start the launcher with `--lang=zh` or `--lang=en`. Form input, task titles, group names and reviewer comments stay as entered. English template previews show a translation. Saving, verification and exports use the original data.
+Your browser remembers your choice for this address if local storage is available. If storage is disabled, you can still switch languages on the current page. You can also start the launcher with `--lang=zh` or `--lang=en`. Form input, task titles, group names and reviewer comments stay as entered. English previews use the built-in template ID and version to select a translation. Historical or custom messages that differ from that version keep their original wording. Saving, verification and exports use the original data.
 
 [Five-recipient walkthrough](../README.en.md#try-a-five-recipient-delivery) · [API reference](api.en.md) · [Regression testing guide](verification.en.md)
 

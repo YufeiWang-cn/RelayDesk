@@ -1,31 +1,47 @@
 package io.relaydesk;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.relaydesk.domain.Channel;
 import io.relaydesk.domain.Template;
+
+import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 
 final class TemplateCatalog {
     private TemplateCatalog() {}
 
-    static final Template EVENT_V1 = new Template("event", "活动报名确认", Channel.SMS,
-            "报名成功。活动开始前半小时开放签到，请提前准备好电子入场券。");
-    static final Template SURVEY_V1 = new Template("survey", "体验反馈邀请", Channel.RCS,
-            "感谢参与本次体验。请选择评价卡片中的选项，分享你的使用感受。");
+    // Keep translations out of the public API and saved snapshots.
+    private record Entry(String id, int version, Channel channel, Template.DateVariable dateVariable,
+                         String name, String nameEn, String content, String contentEn) {
+        Template template() {
+            if (nameEn == null || nameEn.isBlank() || contentEn == null || contentEn.isBlank()) {
+                throw new IllegalArgumentException("缺少英文模板文案：" + id);
+            }
+            return new Template(id, name, channel, content, version, dateVariable);
+        }
+    }
 
-    static final List<Template> ALL = List.of(
-            new Template("arrival", "包裹到站提醒", Channel.SMS,
-                    "你的包裹已送达自提点。请在开放时间内凭取件码领取。"),
-            new Template("weekly", "每周精选周报", Channel.EMAIL,
-                    "本周精选已更新。打开工作台，查看你关注的专题与下周活动日历。"),
-            new Template("exhibition", "展览预约邀请", Channel.RCS,
-                    "周末影像展开放预约。点击预约卡片，选择适合你的观展时段。"),
-            withDate(EVENT_V1, Template.EVENT_DATE),
-            new Template("welcome", "新成员欢迎信", Channel.EMAIL,
-                    "欢迎加入社区！请从新手指南开始，了解如何创建第一个收藏夹。"),
-            withDate(SURVEY_V1, Template.DEADLINE));
+    static final List<Template> ALL = load();
+    static final Template EVENT_V1 = original("event");
+    static final Template SURVEY_V1 = original("survey");
 
-    private static Template withDate(Template base, Template.DateVariable field) {
-        return new Template(base.id(), base.name(), base.channel(), base.content(), 2, field);
+    private static List<Template> load() {
+        try (var input = TemplateCatalog.class.getResourceAsStream("/template-catalog.json")) {
+            var entries = new ObjectMapper().readValue(input, Entry[].class);
+            var templates = Arrays.stream(entries).map(Entry::template).toList();
+            if (templates.stream().map(Template::id).distinct().count() != templates.size()) {
+                throw new IllegalArgumentException("模板编号重复");
+            }
+            return templates;
+        } catch (IOException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private static Template original(String id) {
+        Template current = require(id);
+        return new Template(id, current.name(), current.channel(), current.content());
     }
 
     static Template require(String id) {

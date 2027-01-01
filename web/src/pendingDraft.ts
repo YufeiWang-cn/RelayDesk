@@ -83,9 +83,10 @@ export function draftChanges(body: DraftBody, template: Template, content: strin
     removed: original.filter(id => !after.has(id)),
     reordered: original.filter(id => after.has(id)).some((id, i) => id !== common[i]),
     sides: [
-      { label: '原请求', title: body.title, templateId: template.id, version, channel: template.channel, content, recipients: original },
-      { label: '已存任务', title: task.title, templateId: task.templateId, version: task.templateVersion ?? 1,
-        channel: task.channel, content: task.content, recipients: current },
+      { label: '原请求', title: body.title, templateId: template.id, templateVersion: version,
+        variables: body.variables, channel: template.channel, content, recipients: original },
+      { label: '已存任务', title: task.title, templateId: task.templateId, templateVersion: task.templateVersion ?? 1,
+        variables: task.variables, channel: task.channel, content: task.content, recipients: current },
     ],
   }
 }

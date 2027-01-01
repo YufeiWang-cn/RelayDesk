@@ -41,8 +41,10 @@ class DateTemplateApiTest {
     @Test
     void catalogDescribesTheDateInputsAndLeavesStaticTemplatesAtVersionOne() throws Exception {
         JsonNode templates = catalog();
-        assertThat(templates.findValuesAsText("id")).contains("survey", "event", "arrival");
+        assertThat(templates.findValuesAsText("id"))
+                .containsExactly("arrival", "weekly", "exhibition", "event", "welcome", "survey");
         for (JsonNode template : templates) {
+            assertThat(template.has("nameEn") || template.has("contentEn")).isFalse();
             String id = template.path("id").asText();
             JsonNode variable = template.path("dateVariable");
             if (id.equals("survey") || id.equals("event")) {

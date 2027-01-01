@@ -180,7 +180,7 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 | 模块 | 职责 |
 | --- | --- |
-| [语言选择](web/src/i18n.ts) · [内置内容](web/src/localizedContent.ts) | 文案在展示时按语言读取。前后端共用[样例名称](server/src/main/resources/sample-titles.json)，搜索可使用原名或英文名 |
+| [语言选择](web/src/i18n.ts) · [内置内容](web/src/localizedContent.ts) | 文案在展示时按语言读取。前后端共用[样例名称](server/src/main/resources/sample-titles.json)与[双语模板](server/src/main/resources/template-catalog.json)，搜索可使用原名或英文名。自定义内容与不同于内置文案的历史快照保留原文 |
 | [工作台状态](web/src/taskState.ts) · [页面协调](web/src/taskDesk.ts) | 分开维护分页摘要、旧版全量目录和关联详情。弹窗、轮询与报表更新分别处理 |
 | [启动检查](server/src/main/java/io/relaydesk/StartupReadiness.java) · [任务应用服务](server/src/main/java/io/relaydesk/TaskCommands.java) | 按服务就绪状态接收命令，核对操作身份、版本和请求标识，调用任务领域模型 |
 | [工作台查询](server/src/main/java/io/relaydesk/WorkbenchQueries.java) · [任务读取](server/src/main/java/io/relaydesk/TaskQueries.java) | 集中管理查询计划和关联读取，列表计数与分页在同一只读事务中完成 |
@@ -206,7 +206,7 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 ## 测试与开发
 
-[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows x64 和 ARM64 任务分别检查系统、Node.js 和 Java 的架构，用 `start.cmd` 从干净的工作区构建，检查 JAR 复用，再用内存 H2 启动服务并访问就绪接口和首页。Ubuntu 及两种架构的 macOS 任务使用临时目录实测起停、打开页面的地址及重启后读取 H2 数据。
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows x64 和 ARM64 任务分别检查系统、Node.js 和 Java 的架构，用 `start.cmd` 从干净的工作区构建，检查 JAR 复用，再用内存 H2 启动服务并访问就绪接口和首页。Ubuntu 24.04、Debian 12 和 macOS 的 x64、ARM64 任务在临时目录中实测启动和停止、就绪接口、浏览器目标地址及重启后读取 H2 数据。Debian 使用对应原生架构的容器，与 Ubuntu 主机共享内核。
 
 ```sh
 # 在仓库根目录执行。已安装匹配的前端依赖时可省略 npm ci
