@@ -6,11 +6,7 @@ RelayDesk simulates SMS, email and RCS campaigns on one computer. Choose a templ
 
 **Switch between English and Simplified Chinese (简体中文)** in the upper-right corner of the console. The current language is highlighted. You can also switch in a dialog without losing your edits. If local storage is available, your browser remembers your choice the next time you visit the same address.
 
-Both screenshots show the same eight sample tasks. Select either image to view it at full size.
-
-| English · Tasks | 简体中文 · 群发任务 |
-| :---: | :---: |
-| [![English task dashboard with eight sample tasks, two in review, one ready to send and three completed](docs/images/console-en.png)](docs/images/console-en.png) | [![Simplified Chinese dashboard showing the same eight tasks, channels, recipient counts and approval statuses](docs/images/console.png)](docs/images/console.png) |
+[![Task dashboard with eight sample tasks, two in review, one ready to send and three completed](docs/images/console-en.png)](docs/images/console-en.png)
 
 ## Start
 
@@ -37,6 +33,12 @@ The launcher reuses a verified package when its inputs are unchanged. Use `--por
 5. Filter failed receipts to export the original CSV. Use **Retry failed deliveries** to create a draft for the failed recipient alone. Repeat both reviews before sending. Inspect **Delivery insights** to see how the retry affected the original task.
 
 The [user guide](docs/guide.en.md) covers template dates, scheduling, rejection, revisions, uncertain writes, stale tabs, retry limits and recovery.
+
+## Delivery insights
+
+The sample data starts with 175 delivery attempts. Of those, 159 succeeded and 16 failed, for a delivery rate of 90.9%. Select a channel to see which tasks still have undelivered messages.
+
+[![Delivery insights showing the delivery rate, channel breakdown, undelivered messages, expired tasks and scheduler status](docs/images/insights-en.png)](docs/images/insights-en.png)
 
 ## Build and verify
 
