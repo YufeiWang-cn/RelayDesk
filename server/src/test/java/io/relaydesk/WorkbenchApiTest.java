@@ -39,6 +39,23 @@ class WorkbenchApiTest {
     @Autowired TaskStore store;
 
     @Test
+    void englishSampleSearchRetainsOriginalTitlesAndDoesNotTranslateUserTasks() throws Exception {
+        String title = "自提点到站通知";
+        for (var id : List.of("RD-1006", "user")) {
+            save(Task.create(id, title, TemplateCatalog.require("arrival"), RECIPIENTS, NOW, AUTHOR));
+        }
+        mvc.perform(summary().param("q", "  PICKUP  ")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.rows[0].id").value("RD-1006"))
+                .andExpect(jsonPath("$.rows[0].title").value(title));
+        mvc.perform(summary().param("q", title)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(2));
+        Task renamed = store.checked("RD-1006").edit(1, "Changed", TemplateCatalog.require("arrival"), RECIPIENTS, NOW, AUTHOR);
+        store.replace(renamed, 1);
+        mvc.perform(summary().param("q", "pickup")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0));
+    }
+
+    @Test
     void summaryFiltersBeforePagingAndKeepsCountsGlobalWithoutReturningMessageBodies() throws Exception {
         for (int i = 1; i <= 4; i++) {
             Task pending = draft("RD-S" + i).apply(SUBMIT, 1, "", NOW, AUTHOR);

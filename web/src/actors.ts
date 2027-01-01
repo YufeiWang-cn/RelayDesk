@@ -1,13 +1,15 @@
+import { labels, t } from './i18n'
 import type { Task } from './relay'
 
-export const demoActors = {
+const roles = {
   AUTHOR: '创建人', REVIEWER: '初审员', VERIFIER: '复核员', ADMIN: '管理员',
 }
+export const demoActors = labels(roles)
 export type Actor = keyof typeof demoActors
 export type EventActor = Actor | 'SYSTEM' | 'LEGACY'
-export const actorNames: Record<EventActor, string> = {
-  ...demoActors, SYSTEM: '系统调度', LEGACY: '历史未记录',
-}
+export const actorNames: Record<EventActor, string> = labels({
+  ...roles, SYSTEM: '系统调度', LEGACY: '历史未记录',
+})
 
 export function canCreate(actor: Actor) {
   return actor === 'AUTHOR' || actor === 'ADMIN'
@@ -24,7 +26,7 @@ export function taskAccess(task: Task, actor: Actor) {
   if (task.status !== 'PENDING' && task.status !== 'REVIEW') {
     return {
       canCancel, canAct: owner,
-      hint: owner ? '' : '请切换为「' + actorNames[creator] + '」处理这项任务。',
+      hint: owner ? '' : t('请切换为「{role}」处理这项任务。', { role: actorNames[creator] }),
     }
   }
 
@@ -39,6 +41,6 @@ export function taskAccess(task: Task, actor: Actor) {
   const reason = participated ? '不能审核自己创建的任务。' : repeat ? '不能同时担任初审和复核。' : ''
   return {
     canCancel, canAct,
-    hint: canAct ? '' : reason + '请切换为「' + demoActors[role] + '」' + (initial ? '进行初审。' : '进行复核。'),
+    hint: canAct ? '' : t(reason) + t(initial ? '请切换为「{role}」进行初审。' : '请切换为「{role}」进行复核。', { role: demoActors[role] }),
   }
 }

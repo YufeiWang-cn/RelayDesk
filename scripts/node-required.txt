@@ -1,0 +1,2 @@
+请安装 Node.js 22.12 或更新的 LTS 版本，然后重新打开终端。
+Install Node.js 22.12 or a newer LTS version, then reopen the terminal.

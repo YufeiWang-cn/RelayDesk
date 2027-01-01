@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { receiptLabels, type Task } from './relay'
+import { t } from './i18n'
+import { failureReason, receiptLabels, type Task } from './relay'
 
 defineProps<{ receipt: Task['receipts'][number] }>()
 </script>
@@ -9,7 +10,7 @@ defineProps<{ receipt: Task['receipts'][number] }>()
     <div>
       <code>{{ receipt.recipient }}</code>
       <small v-if="receipt.status === 'FAILED'" class="failure-reason">
-        {{ receipt.failureReason || '历史回执未记录失败原因' }}
+        {{ receipt.failureReason ? failureReason(receipt.failureReason) : t('历史回执未记录失败原因') }}
       </small>
     </div>
     <span :class="['badge', receipt.status]">{{ receiptLabels[receipt.status] }}</span>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ChevronDown, RefreshCw, Users } from '@lucide/vue'
+import { t } from './i18n'
+import { useTaskNotice } from './taskNotice'
 import { ApiError, fetchJson, hasVisibleText, recipientStats, request, type Group } from './relay'
 import { canCreate, type Actor } from './actors'
 
@@ -14,12 +16,12 @@ const isolatedCount = ref(0)
 const selectedId = ref('')
 const selected = computed(() => groups.value.find(g => g.id === selectedId.value))
 const name = ref('')
-const error = ref('')
-const message = ref('')
+const { text: error, set: setError, append: appendError } = useTaskNotice()
+const { text: message, set: setMessage } = useTaskNotice()
 type ConfirmedChange = { action: 'update' | 'delete', group: Group, recipients: string[] }
 const confirmation = ref<ConfirmedChange>()
 const uncertain = ref<ConfirmedChange | { action: 'create', name: string, recipients: string[] }>()
-const verificationProblem = ref('')
+const { text: verificationProblem, set: setVerificationProblem } = useTaskNotice()
 const awaitingMembers = computed(() => {
   const pending = uncertain.value
   return !!pending && (pending.action === 'create'
@@ -30,8 +32,8 @@ const locked = computed(() => busy.value || !!confirmation.value || reviewMember
 watch(locked, value => emit('lock', value), { flush: 'sync' })
 
 function clearNotice() {
-  error.value = ''
-  message.value = ''
+  setError()
+  setMessage()
 }
 
 function validGroup(group: Group) {
@@ -52,7 +54,7 @@ function matchesMembers(group: Group, proposed: string[], previous?: Group) {
 async function checkChange() {
   const pending = uncertain.value
   if (!pending) return
-  verificationProblem.value = ''
+  setVerificationProblem()
   const title = pending.action === 'create' ? pending.name : pending.group.name
   let latest = groups.value.find(group => pending.action === 'create'
     ? group.name === title : group.id === pending.group.id)
@@ -65,22 +67,23 @@ async function checkChange() {
       groups.value.push(latest)
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) {
-        verificationProblem.value = '「' + title + '」' + (e instanceof ApiError && e.status === 409
-          ? '数据异常，已隔离。请修复后核对删除结果。' : '删除结果待核对，请重试。')
+        setVerificationProblem(() => e instanceof ApiError && e.status === 409
+          ? t('「{title}」数据异常，已隔离。请修复后核对删除结果。', { title })
+          : t('「{title}」删除结果待核对，请重试。', { title }))
         return
       }
     }
   }
   selectedId.value = latest?.id ?? ''
   if (pending.action === 'delete' && !latest) {
-    message.value = '已核对，「' + title + '」已删除。当前名单未更改。'
+    setMessage(() => t('已核对，「{title}」已删除。当前名单未更改。', { title }))
   } else if (pending.action !== 'delete' && latest &&
       matchesMembers(latest, pending.recipients, pending.action === 'create' ? undefined : pending.group)) {
-    message.value = '已核对「' + title + '」，当前成员与提交的名单一致。'
+    setMessage(() => t('已核对「{title}」，当前成员与提交的名单一致。', { title }))
   } else if (latest && pending.action !== 'create' && latest.version > pending.group.version) {
-    error.value = '「' + title + '」已有更新，当前结果与提交的操作不同。请核对最新成员，当前输入已保留。'
+    setError(() => t('「{title}」已有更新，当前结果与提交的操作不同。请核对最新成员，当前输入已保留。', { title }))
   } else {
-    verificationProblem.value = '「' + title + '」的操作结果待核对，原请求仍可能生效。请刷新分组或按当前结果继续。'
+    setVerificationProblem(() => t('「{title}」的操作结果待核对，原请求仍可能生效。请刷新分组或按当前结果继续。', { title }))
     return
   }
   uncertain.value = undefined
@@ -103,7 +106,8 @@ async function load(preserveError = false) {
     await checkChange()
     ready.value = true
   } catch (e) {
-    error.value += (uncertain.value ? '分组操作结果待核对，请重新加载。' : '') + (e as Error).message
+    if (uncertain.value) appendError('分组操作结果待核对，请重新加载。')
+    appendError((e as Error).message)
   } finally { busy.value = false }
 }
 
@@ -117,9 +121,10 @@ async function append(reviewed: boolean) {
   const group = selected.value
   if (!group || busy.value || props.disabled || confirmation.value || awaitingMembers.value || !ready.value || reviewed !== reviewMembers.value) return
   clearNotice()
-  const current = recipientStats(props.entries)
+  const entries = props.entries
+  const current = recipientStats(entries)
   if (current.invalid || props.entries.length > 100) {
-    error.value = current.problem + ' 当前名单未更改。'
+    setError(() => recipientStats(entries).problem, ' 当前名单未更改。')
     return
   }
   busy.value = true
@@ -141,33 +146,37 @@ async function append(reviewed: boolean) {
       groups.value = groups.value.filter(item => item.id !== group.id)
       selectedId.value = ''
       if (e.status === 409) isolatedCount.value++
-      error.value = '「' + group.name + '」' + (e.status === 404 ? '已删除' : '数据异常，已隔离') + '，当前名单未更改。'
+      setError(() => e.status === 404
+        ? t('「{name}」已删除，当前名单未更改。', { name: group.name })
+        : t('「{name}」数据异常，已隔离，当前名单未更改。', { name: group.name }))
       return
     }
-    error.value = '无法核对最新分组，当前名单未更改。' + (e as Error).message
+    setError('无法核对最新分组，当前名单未更改。', (e as Error).message)
     return
   } finally { busy.value = false }
   const combined = [...new Set([...props.entries, ...latest.recipients])]
   if (combined.length > 100) {
-    error.value = '合并后共 ' + combined.length + ' 位，超过 100 位上限。当前名单未更改。'
+    setError(() => t('合并后共 {n} 位，超过 100 位上限。当前名单未更改。', { n: combined.length }))
     return
   }
   const merged = recipientStats(combined)
-  if (merged.problem) { error.value = merged.problem; return }
+  if (merged.problem) { setError(() => recipientStats(combined).problem); return }
   const added = combined.length - current.unique.length
   const duplicates = props.entries.length + latest.recipients.length - combined.length
   // A no-op must preserve the exact input and any unconfirmed create tied to it.
   if (added > 0) emit('append', combined)
-  message.value = '新增 ' + added + ' 位，重复 ' + duplicates + ' 项。合并后共 ' + combined.length +
-    ' 位，其中 ' + merged.blocked + ' 位将被拦截。'
+  setMessage(() => t('新增 {added} 位，重复 {duplicates} 项。合并后共 {total} 位，其中 {blocked} 位将被拦截。', {
+    added, duplicates, total: combined.length, blocked: merged.blocked,
+  }))
 }
 
 function prepare(action: 'update' | 'delete') {
   if (locked.value || uncertain.value || !selected.value || !ready.value) return
   clearNotice()
-  const stats = recipientStats(props.entries)
+  const entries = props.entries
+  const stats = recipientStats(entries)
   if (action === 'update' && (!props.entries.length || stats.problem)) {
-    error.value = stats.problem || '请先填写虚拟收件人。'
+    setError(() => recipientStats(entries).problem || t('请先填写虚拟收件人。'))
     return
   }
   // Freeze both the selected version and proposed members until confirmation.
@@ -180,11 +189,12 @@ async function applyChange() {
   clearNotice()
   const pending = confirmation.value
   const title = name.value.trim()
-  const stats = recipientStats(props.entries)
+  const entries = props.entries
+  const stats = recipientStats(entries)
   if (!pending) {
-    if (!hasVisibleText(title)) { error.value = '请填写可见的分组名称。'; return }
-    if (Array.from(title).length > 30) { error.value = '分组名称最多 30 个字符。'; return }
-    if (!props.entries.length || stats.problem) { error.value = stats.problem || '请先填写虚拟收件人。'; return }
+    if (!hasVisibleText(title)) { setError('请填写可见的分组名称。'); return }
+    if (Array.from(title).length > 30) { setError('分组名称最多 30 个字符。'); return }
+    if (!props.entries.length || stats.problem) { setError(() => recipientStats(entries).problem || t('请先填写虚拟收件人。')); return }
   }
   busy.value = true
   confirmation.value = undefined
@@ -198,7 +208,7 @@ async function applyChange() {
       groups.value = [saved, ...groups.value.filter(g => g.id !== saved.id)]
       selectedId.value = saved.id
       name.value = ''
-      message.value = '已保存「' + saved.name + '」，共 ' + saved.recipients.length + ' 位。'
+      setMessage(() => t('已保存「{name}」，共 {n} 位。', { name: saved.name, n: saved.recipients.length }))
     } else {
       const { group, action, recipients } = pending
       const path = 'groups/' + encodeURIComponent(group.id)
@@ -206,22 +216,22 @@ async function applyChange() {
         const updated = await request<Group>(path, { actor, method: 'PUT', body: { version: group.version, recipients } })
         if (!matchesMembers(updated, recipients, group)) throw new ApiError('分组更新结果待核对。', 0)
         groups.value = groups.value.map(g => g.id === updated.id ? updated : g)
-        message.value = '已更新「' + updated.name + '」，共 ' + updated.recipients.length + ' 位。'
+        setMessage(() => t('已更新「{name}」，共 {n} 位。', { name: updated.name, n: updated.recipients.length }))
       } else {
         const deleted = await request<Group>(path + '?version=' + group.version, { actor, method: 'DELETE' })
         if (deleted?.id !== group.id || deleted.version !== group.version) throw new ApiError('分组删除结果待核对。', 0)
         groups.value = groups.value.filter(g => g.id !== group.id)
         selectedId.value = ''
-        message.value = '已删除「' + group.name + '」。当前名单未更改。'
+        setMessage(() => t('已删除「{name}」。当前名单未更改。', { name: group.name }))
       }
     }
   } catch (e) {
-    error.value = (e as Error).message
+    setError((e as Error).message)
     if (e instanceof ApiError && e.uncertainWrite) {
       uncertain.value = pending ?? { action: 'create', name: title, recipients: stats.unique }
     }
     conflict = e instanceof ApiError && (e.status === 404 || e.status === 409)
-    if (conflict) error.value += ' 请核对最新分组，当前输入已保留。'
+    if (conflict) appendError(' 请核对最新分组，当前输入已保留。')
   } finally {
     busy.value = false
     if (conflict || uncertain.value) await load(conflict)
@@ -234,67 +244,69 @@ async function applyChange() {
     <div class="group-row">
       <button type="button" class="toggle" :aria-expanded="open" aria-controls="group-tools"
         :disabled="disabled || locked" @click="toggle">
-        <Users :size="16"/>常用分组<ChevronDown :size="15" :class="{ up: open }"/>
+        <Users :size="16"/>{{ t('常用分组') }}<ChevronDown :size="15" :class="{ up: open }"/>
       </button>
-      <button v-if="open" type="button" class="icon-btn" title="刷新分组" aria-label="刷新分组"
+      <button v-if="open" type="button" class="icon-btn" :title="t('刷新分组')" :aria-label="t('刷新分组')"
         :disabled="disabled || locked" @click="load()"><RefreshCw :class="{ spin: busy }"/></button>
     </div>
     <div v-show="open" id="group-tools">
-      <p v-if="busy && !ready" role="status">{{ uncertain ? '正在核对分组操作结果…' : '正在加载分组…' }}</p>
+      <p v-if="busy && !ready" role="status">{{ uncertain ? t('正在核对分组操作结果…') : t('正在加载分组…') }}</p>
       <template v-else-if="ready">
-        <p v-if="isolatedCount" role="status" class="remove">已隔离 {{ isolatedCount }} 条异常分组。其余分组仍可使用，请核对本地数据，修复后刷新分组。</p>
+        <p v-if="isolatedCount" role="status" class="remove">{{ t('已隔离 {n} 条异常分组。其余分组仍可使用，请核对本地数据，修复后刷新分组。', { n: isolatedCount }) }}</p>
         <fieldset :disabled="disabled || locked">
           <div class="group-row" v-if="groups.length">
-            <select id="group-select" aria-label="选择分组" v-model="selectedId" @change="clearNotice">
-              <option value="" disabled>选择分组</option>
+            <select id="group-select" :aria-label="t('选择分组')" v-model="selectedId" @change="clearNotice">
+              <option value="" disabled>{{ t('选择分组') }}</option>
               <option v-for="group in groups" :key="group.id" :value="group.id">
-                {{ group.name }} · {{ group.recipients.length }} 人
+                {{ group.name }} · {{ t('{n} 人', { n: group.recipients.length }) }}
               </option>
             </select>
-            <button type="button" class="btn" :disabled="!selected || awaitingMembers" @click="append(false)">加入名单</button>
+            <button type="button" class="btn" :disabled="!selected || awaitingMembers" @click="append(false)">{{ t('加入名单') }}</button>
           </div>
-          <p v-else-if="!isolatedCount">暂无分组，可将当前收件人保存为常用分组。</p>
+          <p v-else-if="!isolatedCount">{{ t('暂无分组，可将当前收件人保存为常用分组。') }}</p>
           <template v-if="selected">
-            <p class="members">{{ selected.recipients.join('、') }}</p>
+            <p class="members">{{ selected.recipients.join(t('、')) }}</p>
             <div class="group-actions">
-              <button type="button" class="text-btn" :disabled="!!uncertain" @click="prepare('update')">更新分组</button>
-              <button type="button" class="text-btn remove" :disabled="!!uncertain" @click="prepare('delete')">删除分组</button>
+              <button type="button" class="text-btn" :disabled="!!uncertain" @click="prepare('update')">{{ t('更新分组') }}</button>
+              <button type="button" class="text-btn remove" :disabled="!!uncertain" @click="prepare('delete')">{{ t('删除分组') }}</button>
             </div>
           </template>
         </fieldset>
         <div v-if="reviewMembers" class="confirm-group">
-          <p role="alert">分组已更新，当前名单未更改。请核对上方最新成员后再加入。</p>
+          <p role="alert">{{ t('分组已更新，当前名单未更改。请核对上方最新成员后再加入。') }}</p>
           <div class="group-actions">
-            <button type="button" class="btn" @click="reviewMembers = false">返回</button>
-            <button type="button" class="btn primary" @click="append(true)">确认加入</button>
+            <button type="button" class="btn" @click="reviewMembers = false">{{ t('返回') }}</button>
+            <button type="button" class="btn primary" @click="append(true)">{{ t('确认加入') }}</button>
           </div>
         </div>
         <div v-else-if="uncertain" class="confirm-group">
           <p role="alert" class="remove">{{ verificationProblem }}</p>
           <div class="group-actions">
-            <button type="button" class="btn" :disabled="disabled" @click="uncertain = undefined; clearNotice()">按当前结果继续</button>
-            <button type="button" class="btn primary" :disabled="disabled" @click="load()">重试核对</button>
+            <button type="button" class="btn" :disabled="disabled" @click="uncertain = undefined; clearNotice()">{{ t('按当前结果继续') }}</button>
+            <button type="button" class="btn primary" :disabled="disabled" @click="load()">{{ t('重试核对') }}</button>
           </div>
         </div>
         <div v-else-if="confirmation" class="confirm-group">
-          <p v-if="confirmation.action === 'update'">用当前名单的 {{ confirmation.recipients.length }} 位收件人替换「{{ confirmation.group.name }}」原有的 {{ confirmation.group.recipients.length }} 位收件人？</p>
-          <p v-else>确认删除「{{ confirmation.group.name }}」？删除后无法恢复，已创建的任务不受影响。</p>
+          <p v-if="confirmation.action === 'update'">{{ t('用当前名单的 {next} 位收件人替换「{name}」原有的 {old} 位收件人？', {
+            next: confirmation.recipients.length, name: confirmation.group.name, old: confirmation.group.recipients.length,
+          }) }}</p>
+          <p v-else>{{ t('确认删除「{name}」？删除后无法恢复，已创建的任务不受影响。', { name: confirmation.group.name }) }}</p>
           <div class="group-actions">
-            <button type="button" class="btn" @click="confirmation = undefined">返回</button>
+            <button type="button" class="btn" @click="confirmation = undefined">{{ t('返回') }}</button>
             <button type="button" class="btn" :class="confirmation.action === 'update' ? 'primary' : 'remove'" @click="applyChange">
-              {{ confirmation.action === 'update' ? '确认更新' : '确认删除' }}
+              {{ confirmation.action === 'update' ? t('确认更新') : t('确认删除') }}
             </button>
           </div>
         </div>
         <fieldset v-else :disabled="disabled || busy" class="group-row save-group">
-          <input id="group-name" aria-label="分组名称" v-model="name" placeholder="新分组名称（最多 30 字）"
+          <input id="group-name" :aria-label="t('分组名称')" v-model="name" :placeholder="t('新分组名称（最多 30 字）')"
             autocomplete="off" @keydown.enter.prevent @input="clearNotice"/>
-          <button type="button" class="btn" @click="applyChange">保存分组</button>
+          <button type="button" class="btn" @click="applyChange">{{ t('保存分组') }}</button>
         </fieldset>
       </template>
       <p v-if="error" role="alert" class="remove">{{ error }}</p>
       <p v-if="message" role="status" class="result">{{ message }}</p>
-      <button v-if="!ready && !busy" type="button" class="text-btn" :disabled="disabled" @click="load()">重新加载</button>
+      <button v-if="!ready && !busy" type="button" class="text-btn" :disabled="disabled" @click="load()">{{ t('重新加载') }}</button>
     </div>
   </section>
 </template>
@@ -312,7 +324,13 @@ async function applyChange() {
 .group-actions .text-btn { min-height: 32px }
 .remove { color: var(--red) }
 .result { color: #087458 }
+.groups p[role], .confirm-group p { overflow-wrap: anywhere }
 .groups p[role] { margin-top: 9px }
+@media (max-width: 470px) {
+  #group-tools:lang(en) .group-row { flex-wrap: wrap }
+  #group-tools:lang(en) .group-row > :is(input, select) { flex-basis: 100% }
+  #group-tools:lang(en) .group-row .btn { margin-left: auto }
+}
 #group-tools .save-group, .confirm-group { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 8px }
 @media (max-width: 400px) {
   #group-tools input, #group-tools select { padding-left: 8px }

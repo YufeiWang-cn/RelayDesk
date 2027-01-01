@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { en, t } from './i18n'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleAlert, RefreshCw } from '@lucide/vue'
 import { request } from './relay'
@@ -38,26 +39,28 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="isolated" aria-label="任务数据检查">
+  <section class="isolated" :aria-label="t('任务数据检查')">
     <CircleAlert :size="18" aria-hidden="true"/>
     <div>
-      <strong role="status">已隔离 {{ count }} 条异常记录</strong>
-      <p>任务列表、关联历史和投递统计可能不完整。请先核对异常编号，避免重复创建或发送。</p>
+      <strong role="status">{{ t('已隔离 {n} 条异常记录', { n: count }) }}</strong>
+      <p>{{ t('任务列表、关联历史和投递统计可能不完整。请先核对异常编号，避免重复创建或发送。') }}</p>
       <details>
-        <summary>查看异常编号和恢复方法</summary>
-        <p v-if="failed">暂时无法读取异常明细，请重新检查。</p>
+        <summary>{{ t('查看异常编号和恢复方法') }}</summary>
+        <p v-if="failed">{{ t('暂时无法读取异常明细，请重新检查。') }}</p>
         <ul v-else-if="items.length">
           <li v-for="item in items" :key="item.id">
-            <code>{{ item.id }}</code> · {{ reasons[item.code] ?? '记录待检查' }}
-            <span v-if="item.relatedIds?.length">。请一并核对首发编号 {{ item.relatedIds.join('、') }}</span>
+            <code>{{ item.id }}</code> · {{ t(reasons[item.code] ?? '记录待检查') }}
+            <span v-if="item.relatedIds?.length">
+              {{ t('。请一并核对首发编号 {ids}', { ids: item.relatedIds.join(en ? ', ' : '、') }) }}
+            </span>
           </li>
         </ul>
-        <p v-else>尚无可显示的明细，可重新检查最新状态。</p>
-        <p>先停止服务并备份当前数据库，再从可信备份恢复。重启后重新检查。检查不会删除记录或重写正文。</p>
+        <p v-else>{{ t('尚无可显示的明细，可重新检查最新状态。') }}</p>
+        <p>{{ t('先停止服务并备份当前数据库，再从可信备份恢复。重启后重新检查。检查不会删除记录或重写正文。') }}</p>
       </details>
     </div>
     <button class="text-btn" :disabled="loading" @click="$emit('refresh')">
-      <RefreshCw :size="15" :class="{ spin: loading }"/>重新检查
+      <RefreshCw :size="15" :class="{ spin: loading }"/>{{ t('重新检查') }}
     </button>
   </section>
 </template>

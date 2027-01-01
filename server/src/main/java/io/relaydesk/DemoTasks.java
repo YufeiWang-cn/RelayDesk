@@ -30,17 +30,17 @@ class DemoTasks implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        sample("RD-1001", "新成员入门指南", "welcome", 28, 1960, SUBMIT, APPROVE, CONFIRM, DISPATCH);
-        sample("RD-1002", "体验日满意度调研", "survey", 36, 1520, SUBMIT, REJECT);
-        sample("RD-1003", "周末市集报名确认", "event", 64, 800, SUBMIT, APPROVE, CONFIRM, DISPATCH);
-        sample("RD-1004", "本周精选 · 阅读清单", "weekly", 45, 468, SUBMIT, APPROVE, CONFIRM);
-        sample("RD-1005", "影像展第二场预约", "exhibition", 12, 215);
-        sample("RD-1006", "自提点到站通知", "arrival", 86, 148, SUBMIT, APPROVE, CONFIRM, DISPATCH);
-        sample("RD-1007", "社区新成员欢迎计划", "welcome", 32, 68, SUBMIT, APPROVE);
-        sample("RD-1008", "周末影像展 · 首场邀请", "exhibition", 48, 23, SUBMIT);
+        sample("RD-1001", "welcome", 28, 1960, SUBMIT, APPROVE, CONFIRM, DISPATCH);
+        sample("RD-1002", "survey", 36, 1520, SUBMIT, REJECT);
+        sample("RD-1003", "event", 64, 800, SUBMIT, APPROVE, CONFIRM, DISPATCH);
+        sample("RD-1004", "weekly", 45, 468, SUBMIT, APPROVE, CONFIRM);
+        sample("RD-1005", "exhibition", 12, 215);
+        sample("RD-1006", "arrival", 86, 148, SUBMIT, APPROVE, CONFIRM, DISPATCH);
+        sample("RD-1007", "welcome", 32, 68, SUBMIT, APPROVE);
+        sample("RD-1008", "exhibition", 48, 23, SUBMIT);
     }
 
-    private void sample(String id, String title, String template, int count, int age, Action... actions) {
+    private void sample(String id, String template, int count, int age, Action... actions) {
         // The colon reserves a namespace that HTTP request keys cannot use.
         String key = "seed:" + id;
         if (store.sampleExists(id, key)) return;
@@ -53,7 +53,7 @@ class DemoTasks implements ApplicationRunner {
             case "event" -> TemplateCatalog.EVENT_V1;
             default -> TemplateCatalog.require(template);
         };
-        Task task = Task.create(id, title, original, recipients, created, Actor.AUTHOR);
+        Task task = Task.create(id, SampleTitle.original(id), original, recipients, created, Actor.AUTHOR);
         for (Action action : actions) {
             String note = action == REJECT ? "请在邀请中补充调研截止日期。" : "";
             Actor actor = switch (action) {

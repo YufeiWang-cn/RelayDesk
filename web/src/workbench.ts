@@ -1,3 +1,4 @@
+import { englishTitle } from './localizedContent'
 import { channels, fetchJson, readTasks, request, stages, validSnapshot, type Channel, type Stage, type Task } from './relay'
 
 export type TaskSummary = Pick<Task, 'id' | 'version' | 'title' | 'channel' | 'status' | 'createdAt' | 'scheduledAt' |
@@ -96,7 +97,7 @@ export function legacyPage(tasks: Task[], page: number, channel: Channel | 'ALL'
   const filtered = tasks.filter(t =>
     (channel === 'ALL' || t.channel === channel) &&
     (stage === 'ALL' || stage === t.status || (stage === 'AUDIT' && inReview(t))) &&
-    (!keyword || (t.title + ' ' + t.id).toLowerCase().includes(keyword)))
+    (!keyword || (t.title + ' ' + t.id).toLowerCase().includes(keyword) || englishTitle(t).toLowerCase().includes(keyword)))
   return {
     all: tasks.length, audit: tasks.filter(inReview).length,
     approved: tasks.filter(t => t.status === 'APPROVED').length,

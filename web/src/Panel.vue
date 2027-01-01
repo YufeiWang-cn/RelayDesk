@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue'
+import LanguageSwitch from './LanguageSwitch.vue'
+import { t } from './i18n'
 import { X } from '@lucide/vue'
 const props = defineProps<{ title: string, busy?: boolean, compact?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -19,8 +21,9 @@ onBeforeUnmount(() => dialog.value?.close())
     <div class="panel">
       <header class="panel-head">
         <h2>{{ title }}</h2>
+        <LanguageSwitch/>
         <slot name="toolbar"/>
-        <button class="icon-btn" type="button" aria-label="关闭" :disabled="busy" @click="close"><X :size="20"/></button>
+        <button class="icon-btn" type="button" :aria-label="t('关闭')" :disabled="busy" @click="close"><X :size="20"/></button>
       </header>
       <section class="panel-content"><slot/></section>
       <footer v-if="$slots.footer" class="panel-foot"><slot name="footer"/></footer>

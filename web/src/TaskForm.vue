@@ -7,6 +7,9 @@ import ChannelIcon from './ChannelIcon.vue'
 import RecipientGroups from './RecipientGroups.vue'
 import { canCreate, type Actor } from './actors'
 import { beginDraftRequest, draftChanges, findDraftRequest, finishDraftRequest } from './pendingDraft'
+import { t } from './i18n'
+import { useTaskNotice } from './taskNotice'
+import { taskContent, taskTitle, templateName, variableLabel } from './relay'
 import { ApiError, canEditDraft, channels, hasVisibleText, needsDeadline, recipientStats, rejectionReason, request, stages, validSnapshot, type Channel, type Task, type Template } from './relay'
 
 const props = defineProps<{
@@ -18,8 +21,15 @@ const props = defineProps<{
 const emit = defineEmits<{ created: [task: Task, family?: FamilyRead], edited: [task: Task], close: [], conflict: [edit?: Task], writing: [task?: Task] }>()
 // Keep the opening version and template snapshot even when a conflict refreshes the list.
 const original = props.draft
-const title = ref(original?.title ?? '')
-const titleCount = computed(() => Array.from(title.value.trim()).length)
+// Localize only an untouched sample. Keep its saved title for requests and never
+// reinterpret user input on a language change, even if it matches a sample.
+const editedTitle = ref<string>()
+const title = computed(() => editedTitle.value ?? original?.title ?? '')
+const displayTitle = computed({
+  get: () => editedTitle.value ?? (original ? taskTitle(original) : ''),
+  set: (value: string) => { editedTitle.value = value },
+})
+const titleCount = computed(() => Array.from(displayTitle.value.trim()).length)
 const templateId = ref(original?.templateId || props.initialId || props.templates.find(t => t.channel === props.initialChannel)?.id || props.templates[0]?.id || '')
 const choices = computed(() => {
   if (!original || props.templates.some(item => item.id === original.templateId)) return props.templates
@@ -30,6 +40,7 @@ const choices = computed(() => {
 })
 const selected = computed(() => choices.value.find(t => t.id === templateId.value))
 const variable = computed(() => selected.value?.dateVariable)
+const dateLabel = computed(() => selected.value ? variableLabel(selected.value) : '')
 const sameTemplate = computed(() => original?.templateId === templateId.value)
 const savedDate = computed(() => sameTemplate.value && variable.value ? original?.variables?.[variable.value.key] ?? '' : '')
 const dateValue = ref('')
@@ -37,6 +48,7 @@ watch(templateId, () => { dateValue.value = savedDate.value }, { immediate: true
 const optionalDate = computed(() => original && sameTemplate.value && (original.templateVersion ?? 1) === 1 &&
   !savedDate.value && !needsDeadline(original))
 const useSnapshot = computed(() => sameTemplate.value && dateValue.value === savedDate.value)
+// Keep the canonical template text for replay comparisons, even when the preview is translated.
 const preview = computed(() => {
   const item = selected.value
   if (original && useSnapshot.value) {
@@ -46,6 +58,18 @@ const preview = computed(() => {
   const suffix = variable.value && dateValue.value ? variable.value.label + '：' + dateValue.value + '。' : ''
   return { channel: item.channel, content: item.content + suffix, version: item.version }
 })
+const displayPreview = computed(() => {
+  if (!preview.value) return ''
+  return taskContent({
+    templateId: templateId.value, templateVersion: preview.value.version, content: preview.value.content,
+    variables: original && useSnapshot.value ? original.variables
+      : variable.value && dateValue.value ? { [variable.value.key]: dateValue.value } : undefined,
+  })
+})
+function templateLabel(id: string) {
+  const item = choices.value.find(template => template.id === id)
+  return item ? templateName(item) : id
+}
 const utcToday = ref('')
 let midnightTimer: number | undefined
 function syncUtcDay() {
@@ -69,9 +93,9 @@ const expiredDate = computed(() => !!dateValue.value && dateValue.value < utcTod
 const dateProblem = computed(() => {
   if (!variable.value) return ''
   const value = dateValue.value
-  if (!value) return optionalDate.value ? '' : '请填写' + variable.value.label + '。'
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return '年份须为四位数字。'
-  if (!useSnapshot.value && expiredDate.value) return variable.value.label + '不能早于今天（UTC）。'
+  if (!value) return optionalDate.value ? '' : t('请填写{label}。', { label: dateLabel.value })
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return t('年份须为四位数字。')
+  if (!useSnapshot.value && expiredDate.value) return t('{label}不能早于今天（UTC）。', { label: dateLabel.value })
   return ''
 })
 const recipients = ref(original?.receipts.map(r => r.recipient).join(', ') ?? '')
@@ -83,7 +107,7 @@ const problem = computed(() => stats.value.problem)
 const managingGroup = ref(false)
 const busy = ref(false)
 const stale = ref(false)
-const error = ref('')
+const { text: error, set: setError, append: appendError } = useTaskNotice()
 const baseBody = computed(() => ({ title: title.value.trim(), templateId: templateId.value, recipients: entries.value }))
 const requestBody = computed(() => variable.value && dateValue.value && !useSnapshot.value
   ? { ...baseBody.value, variables: { [variable.value.key]: dateValue.value } }
@@ -102,7 +126,7 @@ const reviewNotice = ref<HTMLElement>()
 async function openReplay(saved: Replay) {
   const { pending, task, template, content } = saved
   const previous = review.value
-  error.value = ''
+  setError()
   recoveryKey.value = pending.key
   try {
     const family = await props.readFamily(task.id, task.version)
@@ -119,11 +143,11 @@ async function openReplay(saved: Replay) {
       return
     }
     review.value = { ...saved, task: latest }
-    if (previous) error.value = '核对期间任务已更新，请检查最新状态和内容后再次确认。'
+    if (previous) setError('核对期间任务已更新，请检查最新状态和内容后再次确认。')
   } catch (e) {
     // Keep the key and allow a GET-only retry, including when a task was isolated.
     review.value = saved
-    error.value = '未能核对最新任务，已保留原请求标识。' + (e as Error).message
+    setError('未能核对最新任务，已保留原请求标识。', (e as Error).message)
   }
   await nextTick()
   reviewNotice.value?.focus()
@@ -146,16 +170,16 @@ watch(requestBody, async (body, _, onCleanup) => {
 async function submit(recover = false) {
   const actor = props.actor
   if (review.value || busy.value || managingGroup.value || stale.value || !canCreate(actor) || (original && !canEditDraft(original, actor))) return
-  error.value = ''
-  if (!hasVisibleText(title.value)) { error.value = '请填写可见的任务名称。'; return }
-  if (titleCount.value > 60) { error.value = '任务名称最多 60 个字符。'; return }
+  setError()
+  if (!hasVisibleText(title.value)) { setError('请填写可见的任务名称。'); return }
+  if (titleCount.value > 60) { setError('任务名称最多 60 个字符。'); return }
   const template = selected.value
   const message = preview.value
-  if (!template || !message) { error.value = '请选择消息模板。'; return }
+  if (!template || !message) { setError('请选择消息模板。'); return }
   syncUtcDay()
   if (!recover && dateProblem.value) return
   if (recover && (!recoveryKey.value || original)) return
-  if (!entries.value.length) { error.value = '请添加至少一位收件人。'; return }
+  if (!entries.value.length) { setError('请添加至少一位收件人。'); return }
   if (problem.value) return
   busy.value = true
   const body = requestBody.value
@@ -174,7 +198,7 @@ async function submit(recover = false) {
       pending = await findDraftRequest(actor, body)
       if (!pending || pending.key !== recoveryKey.value) {
         recoveryKey.value = ''
-        error.value = '旧请求标识已失效，请刷新核对已有任务。'
+        setError('旧请求标识已失效，请刷新核对已有任务。')
         return
       }
     } else {
@@ -189,27 +213,28 @@ async function submit(recover = false) {
     finishDraftRequest(pending)
     emit('created', task)
   } catch (e) {
-    error.value = (e as Error).message
+    setError((e as Error).message)
     if (pending) {
       const starting = e instanceof ApiError && e.starting
       if ((starting && pending.replay) || (e instanceof ApiError && e.status === 409 && e.code === 'TASK_ISOLATED')) {
         // A restart can reject this replay without resolving the original write.
         recoveryKey.value = pending.key
-        error.value += ' 已保留原请求标识，请在恢复后点击「核对旧请求」。' +
-          (pending.persisted ? '' : '浏览器无法暂存请求，请勿刷新页面。')
+        appendError(' 已保留原请求标识，请在恢复后点击「核对旧请求」。')
+        if (!pending.persisted) appendError('浏览器无法暂存请求，请勿刷新页面。')
       } else if (starting || (e instanceof ApiError && (e.status === 400 || e.status === 403 || e.status === 409))) {
         finishDraftRequest(pending)
         recoveryKey.value = ''
       } else {
         if (body === requestBody.value) recoveryKey.value = pending.key
-        error.value = '创建结果未确认，请保持内容不变，点击「' + (recoveryKey.value ? '核对旧请求' : '创建草稿') + '」重试。' +
-          (pending.persisted ? '本标签页刷新后，使用相同身份和内容重试可复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
+        const action = recoveryKey.value ? '核对旧请求' : '创建草稿'
+        setError(() => t('创建结果未确认，请保持内容不变，点击「{action}」重试。', { action: t(action) }),
+          pending.persisted ? '本标签页刷新后，使用相同身份和内容重试可复用原请求。' : '浏览器无法暂存请求，请勿刷新页面。')
       }
     }
     if (e instanceof ApiError && (e.status === 409 || (original && e.uncertainWrite))) {
       if (original) {
         stale.value = true
-        error.value += ' 本次输入已保留在表单中，请返回核对最新任务后再编辑。'
+        appendError(' 本次输入已保留在表单中，请返回核对最新任务后再编辑。')
       }
       emit('conflict', original)
     }
@@ -221,100 +246,108 @@ async function submit(recover = false) {
 </script>
 
 <template>
-  <Panel :title="review ? '核对已存任务' : original ? '编辑草稿' : '新建任务'" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
-    <section v-if="review && diff" class="draft-review" aria-label="原请求与已存任务的差异">
+  <Panel :title="t(review ? '核对已存任务' : original ? '编辑草稿' : '新建任务')" :busy="busy || managingGroup || (stale && loading)" @close="emit('close')">
+    <section v-if="review && diff" class="draft-review" :aria-label="t('原请求与已存任务的差异')">
       <p class="notice external-update" ref="reviewNotice" tabindex="-1">
-        已存任务 {{ review.task.id }}（{{ stages[review.task.status] }}，版本 {{ review.task.version }}）{{ diff.changed ? '与原请求不同' : '与原请求内容一致' }}。打开前会重新核对，不会覆盖任务或另建草稿。
+        {{ t('已存任务 {id}（{status}，版本 {version}）{result}。打开前会重新核对，不会覆盖任务或另建草稿。', {
+          id: review.task.id, status: stages[review.task.status], version: review.task.version,
+          result: t(diff.changed ? '与原请求不同' : '与原请求内容一致'),
+        }) }}
       </p>
-      <article v-for="side in diff.sides" :key="side.label">
-        <h3>{{ side.label }} · {{ side.recipients.length }} 位收件人</h3>
+      <article v-for="(side, index) in diff.sides" :key="side.label">
+        <h3>{{ t(side.label) }} · {{ t('{n} 位收件人', { n: side.recipients.length }) }}</h3>
         <strong :class="{ changed: diff.titleChanged }">{{ side.title }}</strong>
         <p :class="{ changed: diff.templateChanged }">
-          {{ channels[side.channel].name }} · {{ choices.find(t => t.id === side.templateId)?.name || side.templateId }} V{{ side.version }}
+          {{ channels[side.channel].name }} · {{ templateLabel(side.templateId) }} V{{ side.version }}
         </p>
-        <p :class="{ changed: diff.contentChanged }">{{ side.content }}</p>
+        <p :class="{ changed: diff.contentChanged }">{{ taskContent({
+          templateId: side.templateId, templateVersion: side.version, content: side.content,
+          variables: index === 0 ? review.pending.body.variables : review.task.variables,
+        }) }}</p>
       </article>
       <article>
-        <h3>收件人变化</h3>
-        <p v-if="diff.added.length" class="added-recipients">新增 {{ diff.added.length }} 位 · {{ diff.added.join('、') }}</p>
-        <p v-if="diff.removed.length" class="removed-recipients">移除 {{ diff.removed.length }} 位 · {{ diff.removed.join('、') }}</p>
-        <p v-if="diff.reordered">共同收件人的顺序已调整。</p>
-        <p v-else-if="!diff.added.length && !diff.removed.length">名单及顺序未变。</p>
+        <h3>{{ t('收件人变化') }}</h3>
+        <p v-if="diff.added.length" class="added-recipients">{{ t('新增 {n} 位', { n: diff.added.length }) }} · {{ diff.added.join(t('、')) }}</p>
+        <p v-if="diff.removed.length" class="removed-recipients">{{ t('移除 {n} 位', { n: diff.removed.length }) }} · {{ diff.removed.join(t('、')) }}</p>
+        <p v-if="diff.reordered">{{ t('共同收件人的顺序已调整。') }}</p>
+        <p v-else-if="!diff.added.length && !diff.removed.length">{{ t('名单及顺序未变。') }}</p>
         <details :open="diff.reordered">
-          <summary>查看完整名单</summary>
-          <p v-for="side in diff.sides" :key="side.label">{{ side.label }} · {{ side.recipients.join(' → ') }}</p>
+          <summary>{{ t('查看完整名单') }}</summary>
+          <p v-for="side in diff.sides" :key="side.label">{{ t(side.label) }} · {{ side.recipients.join(' → ') }}</p>
         </details>
       </article>
     </section>
     <form v-show="!review" id="new-task" @submit.prevent="submit()">
       <p v-if="externalUpdate" class="notice external-update" role="status">
-        其他标签页已更新这份草稿。当前输入已保留，保存时将核对版本。
+        {{ t('其他标签页已更新这份草稿。当前输入已保留，保存时将核对版本。') }}
       </p>
       <div v-if="original?.revisionOf" class="rejection-note">
-        <strong>上一版驳回原因</strong>
+        <strong>{{ t('上一版驳回原因') }}</strong>
         <p>{{ rejectionReason(previousVersion) }}</p>
       </div>
       <fieldset :disabled="busy || managingGroup">
-        <label for="title">任务名称 <small>{{ titleCount }} / 60</small></label>
-        <input id="title" v-model="title" placeholder="输入便于识别的名称" required autofocus/>
-        <label for="template">消息模板</label>
+        <label for="title">{{ t('任务名称') }} <small>{{ titleCount }} / 60</small></label>
+        <input id="title" v-model="displayTitle" :placeholder="t('输入便于识别的名称')" required autofocus/>
+        <label for="template">{{ t('消息模板') }}</label>
         <select id="template" v-model="templateId" required>
-          <option v-for="item in choices" :key="item.id" :value="item.id">{{ channels[item.channel].name }} · {{ item.name }}</option>
+          <option v-for="item in choices" :key="item.id" :value="item.id">{{ channels[item.channel].name }} · {{ templateName(item) }}</option>
         </select>
         <template v-if="variable">
-          <label for="template-date">{{ variable.label }}<small>{{ optionalDate ? '可选' : '必填' }}</small></label>
+          <label for="template-date">{{ dateLabel }}<small>{{ optionalDate ? t('可选') : t('必填') }}</small></label>
           <input id="template-date" :key="templateId" type="date" v-model="dateValue" :required="!optionalDate"
             :min="original && dateValue !== savedDate ? utcToday : undefined" max="9999-12-31"/>
           <p v-if="dateValue && dateProblem && !recoveryKey" class="invalid" role="alert">{{ dateProblem }}</p>
           <p v-else class="hint">
-            {{ optionalDate ? '留空保留 V1 原文，填写日期后升级至当前模板。' : '请填写' + variable.label + '。' }}
-            可选日期从 {{ utcToday }}（UTC）起。
+            {{ optionalDate ? t('留空保留 V1 原文，填写日期后升级至当前模板。') : t('请填写{label}。', { label: dateLabel }) }}
+            {{ t('可选日期从 {date}（UTC）起。', { date: utcToday }) }}
           </p>
         </template>
         <div class="preview" v-if="preview">
-          <div class="line"><ChannelIcon :channel="preview.channel"/>{{ channels[preview.channel].name }}预览
+          <div class="line"><ChannelIcon :channel="preview.channel"/>{{ t('{channel}预览', { channel: channels[preview.channel].name }) }}
             <span class="template-version">V{{ preview.version }}</span>
           </div>
-          <p>{{ preview.content }}</p>
+          <p>{{ displayPreview }}</p>
           <div v-if="variable && dateValue && !dateProblem" class="delivery-policy">
-            <span v-if="expiredDate">原稿日期已过，更新日期后才能提交初审。</span>
-            <span v-else class="valid-until">正文有效至 {{ dateValue }} 23:59:59 UTC</span>
+            <span v-if="expiredDate">{{ t('原稿日期已过，更新日期后才能提交初审。') }}</span>
+            <span v-else class="valid-until">{{ t('正文有效至 {date} 23:59:59 UTC', { date: dateValue }) }}</span>
           </div>
         </div>
-        <label for="recipients">虚拟收件人
-          <button type="button" class="text-btn" :disabled="!!recipients.trim()" @click="recipients = 'demo-001, demo-002, demo-010, demo-013, demo-025'">填入示例</button>
+        <label for="recipients">{{ t('虚拟收件人') }}
+          <button type="button" class="text-btn" :disabled="!!recipients.trim()" @click="recipients = 'demo-001, demo-002, demo-010, demo-013, demo-025'">{{ t('填入示例') }}</button>
         </label>
         <textarea id="recipients" v-model="recipients" placeholder="demo-001, demo-002" rows="4" required spellcheck="false"></textarea>
-        <p class="hint">可用编号 demo-001 至 demo-999，用逗号、空格或换行分隔。每次最多 100 项，自动去重。</p>
+        <p class="hint">{{ t('可用编号 demo-001 至 demo-999，用逗号、空格或换行分隔。每次最多 100 项，自动去重。') }}</p>
         <p v-if="problem" class="invalid" role="alert">{{ problem }}</p>
         <p v-else-if="entries.length" class="summary">
-          共 {{ unique }} 位收件人<span v-if="unique < entries.length">，已合并 {{ entries.length - unique }} 项重复编号</span><span v-if="blocked">，其中 {{ blocked }} 位将被拦截</span>
+          {{ t('共 {n} 位收件人', { n: unique }) }}<span v-if="unique < entries.length">{{ t('，已合并 {n} 项重复编号', { n: entries.length - unique }) }}</span><span v-if="blocked">{{ t('，其中 {n} 位将被拦截', { n: blocked }) }}</span>
         </p>
       </fieldset>
       <div v-if="recoveryKey" class="notice legacy-request">
-        <span>发现相同内容的待确认请求。请先核对原任务，修改{{ variable ? '日期等' : '' }}内容会另建任务。</span>
-        <button type="button" class="text-btn" :disabled="busy || managingGroup" @click="submit(true)">核对旧请求</button>
+        <span>{{ variable
+          ? t('发现相同内容的待确认请求。请先核对原任务，修改日期等内容会另建任务。')
+          : t('发现相同内容的待确认请求。请先核对原任务，修改内容会另建任务。') }}</span>
+        <button type="button" class="text-btn" :disabled="busy || managingGroup" @click="submit(true)">{{ t('核对旧请求') }}</button>
       </div>
     </form>
     <RecipientGroups v-if="canCreate(actor)" v-show="!review" :actor="actor" :entries="entries" :disabled="busy || stale" @lock="managingGroup = $event"
-      @append="recipients = $event.join(', '); error = ''"/>
+      @append="recipients = $event.join(', '); setError()"/>
     <template #footer>
-      <p v-if="original && storageUnavailable && (busy || stale)" class="hint">浏览器无法暂存待核对状态，请勿刷新页面。</p>
+      <p v-if="original && storageUnavailable && (busy || stale)" class="hint">{{ t('浏览器无法暂存待核对状态，请勿刷新页面。') }}</p>
       <div v-if="error" class="notice error" role="alert"><CircleAlert/>{{ error }}</div>
       <template v-if="stale && loadError">
-        <div class="notice error" role="alert"><CircleAlert/>{{ loadError }}</div>
-        <button type="button" class="btn" :disabled="loading" @click="emit('conflict')">重试刷新</button>
+        <div class="notice error" role="alert"><CircleAlert/>{{ t(loadError) }}</div>
+        <button type="button" class="btn" :disabled="loading" @click="emit('conflict')">{{ t('重试刷新') }}</button>
       </template>
       <template v-else-if="review">
-        <button type="button" class="btn primary open-reviewed" :disabled="busy" @click="openReviewedTask">确认打开已存任务</button>
-        <button type="button" class="btn" :disabled="busy" @click="review = undefined; error = ''">返回表单</button>
+        <button type="button" class="btn primary open-reviewed" :disabled="busy" @click="openReviewedTask">{{ t('确认打开已存任务') }}</button>
+        <button type="button" class="btn" :disabled="busy" @click="review = undefined; setError()">{{ t('返回表单') }}</button>
       </template>
       <button v-else type="button" class="btn" :disabled="busy || managingGroup || (stale && loading)" @click="emit('close')">
-        {{ stale ? '返回核对最新任务' : '取消' }}
+        {{ stale ? t('返回核对最新任务') : t('取消') }}
       </button>
       <button v-if="!review" type="submit" form="new-task" class="btn primary" :disabled="busy || managingGroup || stale || !!problem || !!dateProblem">
         <RefreshCw v-if="busy" class="spin"/><Save v-else-if="original"/><FilePlus2 v-else/>
-        {{ original ? '保存修改' : '创建草稿' }}
+        {{ original ? t('保存修改') : t('创建草稿') }}
       </button>
     </template>
   </Panel>
@@ -332,4 +365,6 @@ async function submit(recover = false) {
 .draft-review .removed-recipients { color: #b83c50 }
 .open-reviewed { margin-right: auto }
 .legacy-request button { flex-shrink: 0 }
+.legacy-request:lang(en) { flex-wrap: wrap }
+.legacy-request:lang(en) span { flex-basis: 100% }
 </style>

@@ -18,6 +18,9 @@ mvn -f server/pom.xml "-Dtest=TaskApiTest#multipleJsonRootsCannotExecuteEvenTheF
 
 # 走完五人首发、失败重试和回执导出
 npm --prefix web run test:e2e -- walkthrough.spec.ts
+
+# 验证中英文切换、内置模板搜索、两级审批、排期、投递、导出与重试
+npm --prefix web run test:e2e -- language.spec.ts
 ```
 
 [五人演练](../web/e2e/walkthrough.spec.ts) 使用本地服务，按演练前后的差值核对短信统计。首发应增加 4 次尝试、3 次送达、1 次失败，另有 1 位被拦截。重试后应增加 1 次恢复，首发失败 CSV 的内容应逐字节保持不变。
@@ -31,6 +34,8 @@ npm --prefix web run test:e2e -- walkthrough.spec.ts
 | Java 测试 | MockMvc 在进程内调用 Spring 接口。领域测试传入指定时刻，恢复测试使用独立的临时 H2 文件和可控的 Java 时钟。 |
 
 ## 启动和模块边界
+
+在 Windows 上从项目外调用 [start.cmd](../start.cmd)，在 macOS 上运行 [start.command](../start.command)，在 Linux 上执行 [start.sh](../start.sh)。用独立工作区和空闲端口，依次检查中英文提示、就绪地址、重复启动、Ctrl+C 停止和重启后保留分组。详细步骤见[启动说明](launch.md)。自动化运行环境用[临时副本](../scripts/check-launch.sh)捕获浏览器目标地址，避免打开桌面窗口。
 
 | 场景 | 预期结果 | 验证入口 |
 | --- | --- | --- |

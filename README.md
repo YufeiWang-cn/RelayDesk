@@ -5,7 +5,7 @@
 [![Verify](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml/badge.svg)](https://github.com/YufeiWang-cn/RelayDesk/actions/workflows/verify.yml)
 **Java 17** · **Spring Boot** · **Vue 3** · **TypeScript** · **H2**
 
-[快速启动](#快速启动) · [五人演练](#演练一次群发) · [业务流程](#业务流程) · [投递分析](#投递分析) · [系统架构](#系统架构) · [测试与开发](#测试与开发)
+[English](README.en.md) · [快速启动](#快速启动) · [五人演练](#演练一次群发) · [业务流程](#业务流程) · [投递分析](#投递分析) · [系统架构](#系统架构) · [测试与开发](#测试与开发)
 
 </div>
 
@@ -27,14 +27,21 @@ RelayDesk 让你在一台电脑上走完短信、邮件和 RCS 富媒体消息�
 
 ## 快速启动
 
-准备 JDK 17、Maven 3.9、Node.js 22.12 以上版本和 npm。首次构建需要联网下载缺少的依赖。下载并解压仓库，或用 Git 克隆到本地。
+建议使用 JDK 17、Maven 3.9、Node.js 22 LTS（22.12 以上）和随附的 npm。最低版本和旧系统限制见[跨平台启动说明](docs/launch.md)。首次构建需要联网下载缺少的依赖。
 
-**Windows 一键启动**　在项目根目录双击 [start.cmd](start.cmd)。脚本检查依赖、构建前端、运行 Java 测试并校验 JAR。服务完成启动核对后自动打开浏览器。保留命令窗口，按 Ctrl+C 停止服务。再次双击会复用已就绪的服务。更新代码后请先停止旧服务，再双击启动。
+| 平台 | 启动方式 | 从终端直接进入英文版 |
+| --- | --- | --- |
+| Windows | 双击 [start.cmd](start.cmd) | `.\start.cmd --lang=en` |
+| macOS Intel 和 Apple Silicon | 双击 [start.command](start.command) | `./start.command --lang=en` |
+| Linux（含 Ubuntu 和 Debian） | 在终端执行 [start.sh](start.sh) | `sh ./start.sh --lang=en` |
 
-也可以在项目根目录执行 `node scripts/start.mjs`。以下选项适用于两个入口。
+三个入口都使用 [scripts/start.mjs](scripts/start.mjs)，也可以直接执行 `node scripts/start.mjs`。启动脚本检查依赖、构建前端、运行 Java 测试并校验 JAR。服务完成启动核对后自动打开浏览器。保留命令窗口，按 Ctrl+C 停止服务。更新代码后请先停止旧服务，再次启动。
+
+**切换语言**　首次打开为中文。点击工作台或弹窗顶部的「English」切换到英文，点击「中文」切回。浏览器按访问地址记住选择。切换不会重新提交表单。内置模板和样例提供英文展示，用户输入、已保存的正文、接口字段及 CSV 格式保持原样。[English user guide](docs/guide.en.md)
 
 | 选项 | 用途 |
 | --- | --- |
+| `--lang=zh` 或 `--lang=en` | 指定脚本提示和本次打开的页面语言，省略时使用系统区域和浏览器已保存的选择 |
 | `--port=8081` | 指定其他本地端口。端口被其他应用占用时脚本会退出，不会停止已有进程 |
 | `--no-browser` | 保留服务和终端输出，不自动打开浏览器 |
 | `--build-only` | 只准备可运行的 JAR |
@@ -132,6 +139,7 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 | 模块 | 职责 |
 | --- | --- |
+| [语言选择](web/src/i18n.ts) · [内置内容](web/src/localizedContent.ts) | 文案在展示时按语言读取。前后端共用[样例名称](server/src/main/resources/sample-titles.json)，搜索可使用原名或英文名 |
 | [工作台状态](web/src/taskState.ts) · [页面协调](web/src/taskDesk.ts) | 分开维护分页摘要、旧版全量目录和关联详情。弹窗、轮询与报表更新分别处理 |
 | [启动检查](server/src/main/java/io/relaydesk/StartupReadiness.java) · [任务应用服务](server/src/main/java/io/relaydesk/TaskCommands.java) | 按服务就绪状态接收命令，核对操作身份、版本和请求标识，调用任务领域模型 |
 | [工作台查询](server/src/main/java/io/relaydesk/WorkbenchQueries.java) · [任务读取](server/src/main/java/io/relaydesk/TaskQueries.java) | 集中管理查询计划和关联读取，列表计数与分页在同一只读事务中完成 |
@@ -157,7 +165,7 @@ H2 把任务和分组保存在**启动目录**下的 `data/`。需要空白环�
 
 ## 测试与开发
 
-[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows 任务另行使用 `start.cmd` 从干净的工作区构建，并检查再次执行时能否复用已验证的 JAR。
+[GitHub Actions](.github/workflows/verify.yml) 在推送到 `main` 和提交 PR 时验证启动脚本、构建前端、运行 Java 测试，并用 Chromium 验证打包后的应用。浏览器测试使用独立端口 `18479` 和内存 H2。Windows 任务另行使用 `start.cmd` 从干净的工作区构建，并检查再次执行时能否复用已验证的 JAR。Ubuntu 及两种架构的 macOS 任务使用临时目录实测起停、打开页面的地址及重启后读取 H2 数据。
 
 ```sh
 # 在已安装前端依赖的仓库根目录执行

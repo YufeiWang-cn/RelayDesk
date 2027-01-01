@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from './i18n'
 import { demoActors, type Actor } from './actors'
 
 defineProps<{ disabled: boolean }>()
@@ -6,9 +7,9 @@ const actor = defineModel<Actor>({ required: true })
 </script>
 
 <template>
-  <div class="actor-picker" title="仅用于本地演示，无需登录">
-    <span>演示身份</span>
-    <select aria-label="演示身份" v-model="actor" :disabled="disabled">
+  <div class="actor-picker" :title="t('仅用于本地演示，无需登录')">
+    <span>{{ t('演示身份') }}</span>
+    <select :aria-label="t('演示身份')" v-model="actor" :disabled="disabled">
       <option v-for="(label, value) in demoActors" :key="value" :value="value">{{ label }}</option>
     </select>
   </div>

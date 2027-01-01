@@ -377,3 +377,47 @@ tbody tr:hover .task-title strong { color: var(--accent) }
   .task-time { font-size: 11px }
   .paging { padding: 11px 15px }
 }
+
+/* Leave room for translated labels without reducing the title to a fixed width. */
+.tools .language-switch { margin-right: 7px }
+.panel-head .language-switch { margin-left: auto }
+.panel-head .actor-picker { margin-left: 0 }
+.panel-head .icon-btn { flex: none }
+.panel-head h2 { min-width: 0; overflow-wrap: anywhere }
+html:lang(en) .topbar strong { white-space: nowrap }
+html:lang(en) .heading { gap: 12px }
+html:lang(en) .notice { flex-wrap: wrap }
+html:lang(en) .board-head { flex-wrap: wrap; gap: 12px }
+html:lang(en) .task-title strong { white-space: normal; overflow-wrap: anywhere }
+html:lang(en) .task-title { padding-block: 8px }
+html:lang(en) .metric span { line-height: 1.25 }
+@media (min-width: 776px) {
+  html:lang(en) .board th:nth-child(2) { width: 110px }
+  html:lang(en) .board th:nth-child(3) { width: 92px }
+  html:lang(en) .board th:nth-child(4) { width: 146px }
+  html:lang(en) .board th:nth-child(5) { width: 155px }
+  html:lang(en) .board th:last-child, html:lang(en) .board td:last-child { width: 100px }
+}
+@media (max-width: 815px) {
+  .tools .mode { display: none }
+}
+@media (max-width: 610px) {
+  .topbar strong { display: none }
+}
+@media (max-width: 485px) {
+  .panel-head { gap: 6px }
+  .tools .actor-picker span, .panel-head .actor-picker span { display: none }
+  .panel-head h2 { font-size: 16px }
+  html:lang(en) .metric { grid-template-columns: 1fr auto }
+  html:lang(en) .metric span { grid-column: 1 / -1 }
+  html:lang(en) .metric i { grid-row: 2; width: 28px; height: 28px }
+  html:lang(en) .metric i svg { width: 17px }
+  html:lang(en) .heading .btn { flex: none }
+}
+@media (max-width: 380px) {
+  .topbar .mobile { margin-left: -10px }
+  .tools .language-switch { margin-right: 3px }
+  .panel-head { flex-wrap: wrap }
+  .panel-head .actor-picker { order: 2; width: 100%; justify-content: flex-end }
+  .panel-head .actor-picker span { display: inline }
+}

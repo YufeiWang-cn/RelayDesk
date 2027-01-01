@@ -63,6 +63,8 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Check the native launcher and bilingual prompts
+        run: node --test scripts/start.test.mjs
       - name: Build from a clean checkout with the Windows launcher
         shell: cmd
         run: call start.cmd --build-only
@@ -74,3 +76,30 @@ jobs:
           & .\start.cmd --build-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Item -Force $marker).LastWriteTimeUtc -ne $before) { throw 'Unexpected rebuild' }
+
+  unix-launcher:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: server/pom.xml
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Check the native launcher and bilingual prompts
+        run: node --test scripts/start.test.mjs
+      - name: Build, launch and verify persistence in a fresh directory
+        run: bash scripts/check-launch.sh

@@ -1,20 +1,27 @@
 import { Mail, MessageSquare, MessagesSquare } from '@lucide/vue'
+import { labels, t, en } from './i18n'
+import { eventNote } from './localizedContent'
+export { taskTitle, templateName, templateContent, variableLabel, taskContent, eventNote, failureReason } from './localizedContent'
 import { taskAccess, type Actor, type EventActor } from './actors'
 
 export const channels = {
-  SMS: { name: '短信', icon: MessageSquare },
-  EMAIL: { name: '邮件', icon: Mail },
-  RCS: { name: '富媒体消息', icon: MessagesSquare },
+  SMS: { get name() { return t('短信') }, icon: MessageSquare },
+  EMAIL: { get name() { return t('邮件') }, icon: Mail },
+  RCS: { get name() { return t('富媒体消息') }, icon: MessagesSquare },
 }
 export type Channel = keyof typeof channels
 export const channelIds: Channel[] = ['SMS', 'EMAIL', 'RCS']
-export const stages = {
+export const stages = labels({
   DRAFT: '草稿', PENDING: '待初审', REVIEW: '待复核', APPROVED: '待发送', SCHEDULED: '已排期',
   ON_HOLD: '待人工确认', REJECTED: '已驳回', COMPLETED: '已完成', EXPIRED: '已过期', CANCELLED: '已取消',
-}
+})
 export type Stage = keyof typeof stages
 export const receiptLabels = {
-  WAITING: '待发送', NOT_SENT: '未投递', BLOCKED: '已拦截', DELIVERED: '已送达', FAILED: '发送失败',
+  get WAITING() { return en.value ? 'Waiting' : '待发送' },
+  get NOT_SENT() { return t('未投递') },
+  get BLOCKED() { return t('已拦截') },
+  get DELIVERED() { return t('已送达') },
+  get FAILED() { return t('发送失败') },
 }
 export type ReceiptStatus = keyof typeof receiptLabels
 export interface Group {
@@ -28,9 +35,9 @@ export function recipientStats(entries: string[]) {
   const invalid = entries.filter(r => !/^demo-(?!000)\d{3}$/.test(r)).length
   const blocked = unique.filter(r => r === 'demo-013' || r === 'demo-099').length
   let problem = ''
-  if (entries.length > 100) problem = '最多可输入 100 项，请减少收件人数量。'
-  else if (invalid) problem = '有 ' + invalid + ' 项编号无效，请使用 demo-001 至 demo-999。'
-  else if (blocked && blocked === unique.length) problem = '所有收件人均会被拦截，请添加其他虚拟编号。'
+  if (entries.length > 100) problem = t('最多可输入 100 项，请减少收件人数量。')
+  else if (invalid) problem = t('有 {n} 项编号无效，请使用 demo-001 至 demo-999。', { n: invalid })
+  else if (blocked && blocked === unique.length) problem = t('所有收件人均会被拦截，请添加其他虚拟编号。')
   return { unique, invalid, blocked, problem }
 }
 export interface Template {
@@ -96,19 +103,21 @@ export function hasVisibleText(text: string) {
   return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text.replace(/[\u115f\u1160\u2800\u3164\uffa0]/gu, ''))
 }
 export function rejectionReason(task?: Task) {
-  const reason = task?.events.find(event => event.action === 'REJECT')?.note?.trim() ?? ''
-  return hasVisibleText(reason) ? reason : '暂无驳回意见'
+  const rejection = task?.events.find(event => event.action === 'REJECT')
+  const reason = rejection ? eventNote(rejection, task?.id).trim() : ''
+  return hasVisibleText(reason) ? reason : t('暂无驳回意见')
 }
-export const actionLabels = {
+const actions = {
   SUBMIT: '提交初审', APPROVE: '初审通过', CONFIRM: '复核通过',
   DISPATCH: '模拟发送', SCHEDULE: '定时发送', UNSCHEDULE: '撤销定时', RELEASE: '恢复待发送',
   REJECT: '驳回', CANCEL: '取消任务',
 }
+export const actionLabels = labels(actions)
 export type Action = keyof typeof actionLabels
-export const eventLabels: Record<string, string> = {
-  CREATE: '创建草稿', EDIT: '编辑草稿', ...actionLabels, REJECT: '已驳回', DISPATCH: '完成模拟发送', CANCEL: '已取消任务',
+export const eventLabels: Record<string, string> = labels({
+  CREATE: '创建草稿', EDIT: '编辑草稿', ...actions, REJECT: '已驳回', DISPATCH: '完成模拟发送', CANCEL: '已取消任务',
   SCHEDULE: '设置定时发送', UNSCHEDULE: '已撤销定时', EXPIRE: '已过期', HOLD: '待人工确认',
-}
+})
 
 const two = (n: number) => String(n).padStart(2, '0')
 export function localTime(iso: string, withSeconds = false) {

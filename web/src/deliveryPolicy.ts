@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { localTime, type Task } from './relay'
 
 export function contentDate(task: Task) {
@@ -19,15 +20,18 @@ export function delayLimit(task: Task, schedule = task.scheduledAt) {
 
 export function policySummary(task: Task) {
   const policy = task.deliveryPolicy
-  if (!policy) return '此任务未记录最大延迟，超时处理以系统判定为准。'
-  return '最多延迟 ' + policy.maxDelayMinutes + ' 分钟，超时' + (policy.onLate === 'EXPIRE' ? '自动过期。' : '转为待人工确认。')
+  if (!policy) return t('此任务未记录最大延迟，超时处理以系统判定为准。')
+  const minutes = policy.maxDelayMinutes
+  return policy.onLate === 'EXPIRE'
+    ? t('最多延迟 {minutes} 分钟，超时自动过期。', { minutes })
+    : t('最多延迟 {minutes} 分钟，超时转为待人工确认。', { minutes })
 }
 
 export function scheduleWindow(task: Task, schedule: string) {
   if (!schedule || !task.deliveryPolicy) return ''
   const end = Math.min(delayLimit(task, schedule), expiresAt(task) - 1)
   if (!Number.isFinite(end) || end < Date.parse(schedule)) return ''
-  return '自动投递最晚时间（本机）' + localTime(new Date(end).toISOString(), true)
+  return t('自动投递最晚时间（本机）{end}', { end: localTime(new Date(end).toISOString(), true) })
 }
 
 export function dueForCheck(task: Task, now: number) {

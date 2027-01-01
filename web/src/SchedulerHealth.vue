@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { en, t } from './i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Activity, ChevronDown, CircleAlert, RefreshCw } from '@lucide/vue'
 import { localTime, request } from './relay'
@@ -45,10 +46,10 @@ function valid(data: Snapshot) {
 }
 
 function elapsed(ms: number) {
-  if (ms < 1000) return ms + ' 毫秒'
-  if (ms < 60_000) return ms / 1000 + ' 秒'
-  if (ms < 3_600_000) return Math.floor(ms / 60_000) + ' 分 ' + Math.floor(ms / 1000) % 60 + ' 秒'
-  return Math.floor(ms / 3_600_000) + ' 时 ' + Math.floor(ms / 60_000) % 60 + ' 分'
+  if (ms < 1000) return t('{ms} 毫秒', { ms })
+  if (ms < 60_000) return t('{s} 秒', { s: ms / 1000 })
+  if (ms < 3_600_000) return t('{m} 分 {s} 秒', { m: Math.floor(ms / 60_000), s: Math.floor(ms / 1000) % 60 })
+  return t('{h} 时 {m} 分', { h: Math.floor(ms / 3_600_000), m: Math.floor(ms / 60_000) % 60 })
 }
 
 let timer: number | undefined
@@ -94,92 +95,94 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="board scheduler-health" aria-label="调度状态" :aria-busy="loading">
+  <section class="board scheduler-health" :aria-label="t('调度状态')" :aria-busy="loading">
     <header>
       <div class="title">
         <Activity :size="19" aria-hidden="true"/>
-        <h2>调度状态</h2>
-        <span>全局数据，不受通道筛选影响</span>
+        <h2>{{ t('调度状态') }}</h2>
+        <span>{{ t('全局数据，不受通道筛选影响') }}</span>
       </div>
-      <button type="button" class="text-btn" :disabled="loading" :aria-label="error ? '重试' : '刷新调度状态'" @click="refresh">
-        <RefreshCw :size="14" :class="{ spin: loading }"/>{{ error ? '重试' : '刷新' }}
+      <button type="button" class="text-btn" :disabled="loading" :aria-label="t(error ? '重试' : '刷新调度状态')" @click="refresh">
+        <RefreshCw :size="14" :class="{ spin: loading }"/>{{ t(error ? '重试' : '刷新') }}
       </button>
     </header>
     <div v-if="error" role="alert" class="warning">
       <CircleAlert :size="16"/>
-      <span>{{ snapshot ? '数据未更新，仍显示上次结果。' : '暂时无法获取调度状态。' }}{{ error }}</span>
+      <span>{{ t(snapshot ? '数据未更新，仍显示上次结果。' : '暂时无法获取调度状态。') }}{{ t(error) }}</span>
     </div>
-    <p v-else-if="!snapshot" class="pending" role="status">正在读取调度状态…</p>
+    <p v-else-if="!snapshot" class="pending" role="status">{{ t('正在读取调度状态…') }}</p>
     <template v-if="snapshot">
       <div class="overview">
         <div>
-          <h3>当前积压</h3>
+          <h3>{{ t('当前积压') }}</h3>
           <dl class="metrics-row">
             <div>
-              <dt>待检查任务</dt>
-              <dd><strong data-scheduler="dueChecks">{{ snapshot.dueChecks }}</strong> 项</dd>
+              <dt>{{ t('待检查任务') }}</dt>
+              <dd><strong data-scheduler="dueChecks">{{ snapshot.dueChecks }}</strong>{{ en ? '' : ' 项' }}</dd>
             </div>
             <div>
-              <dt>最长等待</dt>
-              <dd :title="snapshot.oldestDelayMillis + ' 毫秒'" data-scheduler="oldestDelayMillis">
+              <dt>{{ t('最长等待') }}</dt>
+              <dd :title="t('{ms} 毫秒', { ms: snapshot.oldestDelayMillis })" data-scheduler="oldestDelayMillis">
                 {{ elapsed(snapshot.oldestDelayMillis) }}
               </dd>
             </div>
           </dl>
         </div>
         <div>
-          <h3>本次启动以来</h3>
+          <h3>{{ t('本次启动以来') }}</h3>
           <dl class="metrics-row">
             <div>
-              <dt>最大调度延迟</dt>
-              <dd :title="snapshot.worker.maxDispatchDelayMillis + ' 毫秒'" data-scheduler="maxDispatchDelayMillis">
+              <dt>{{ t('最大调度延迟') }}</dt>
+              <dd :title="t('{ms} 毫秒', { ms: snapshot.worker.maxDispatchDelayMillis })" data-scheduler="maxDispatchDelayMillis">
                 {{ elapsed(snapshot.worker.maxDispatchDelayMillis) }}
               </dd>
             </div>
             <div>
-              <dt>异常次数</dt>
-              <dd><strong data-scheduler="failures" :class="{ problem: failureCount }">{{ failureCount }}</strong> 次</dd>
+              <dt>{{ t('异常次数') }}</dt>
+              <dd><strong data-scheduler="failures" :class="{ problem: failureCount }">{{ failureCount }}</strong>{{ en ? '' : ' 次' }}</dd>
             </div>
           </dl>
         </div>
       </div>
-      <p class="caption">待检查项包含已到发送时间的排期和正文已到期的任务。
-        <span v-if="snapshot.isolatedDueChecks" data-scheduler="isolatedDueChecks" class="problem">另有 {{ snapshot.isolatedDueChecks }} 项到期检查已隔离，由后台单独复查。</span>
+      <p class="caption">{{ t('待检查项包含已到发送时间的排期和正文已到期的任务。') }}
+        <span v-if="snapshot.isolatedDueChecks" data-scheduler="isolatedDueChecks" class="problem">
+          {{ t('另有 {n} 项到期检查已隔离，由后台单独复查。', { n: snapshot.isolatedDueChecks }) }}
+        </span>
       </p>
       <details>
         <summary>
-          <span>调度明细 <ChevronDown :size="15" aria-hidden="true"/></span>
-          <span class="observed">采集时间（本机）<time :datetime="snapshot.observedAt">{{ localTime(snapshot.observedAt, true) }}</time></span>
+          <span>{{ t('调度明细') }} <ChevronDown :size="15" aria-hidden="true"/></span>
+          <span class="observed">{{ t('采集时间（本机）') }}<time :datetime="snapshot.observedAt">{{ localTime(snapshot.observedAt, true) }}</time></span>
         </summary>
         <dl class="scans">
           <div>
-            <dt>最近扫描</dt>
-            <dd><time v-if="snapshot.worker.lastScanAt" :datetime="snapshot.worker.lastScanAt">{{ localTime(snapshot.worker.lastScanAt, true) }}</time><span v-else>尚未扫描</span></dd>
+            <dt>{{ t('最近扫描') }}</dt>
+            <dd><time v-if="snapshot.worker.lastScanAt" :datetime="snapshot.worker.lastScanAt">{{ localTime(snapshot.worker.lastScanAt, true) }}</time><span v-else>{{ t('尚未扫描') }}</span></dd>
           </div>
           <div>
-            <dt>最近成功扫描</dt>
-            <dd><time v-if="snapshot.worker.lastSuccessfulScanAt" :datetime="snapshot.worker.lastSuccessfulScanAt">{{ localTime(snapshot.worker.lastSuccessfulScanAt, true) }}</time><span v-else>暂无成功记录</span></dd>
+            <dt>{{ t('最近成功扫描') }}</dt>
+            <dd><time v-if="snapshot.worker.lastSuccessfulScanAt" :datetime="snapshot.worker.lastSuccessfulScanAt">{{ localTime(snapshot.worker.lastSuccessfulScanAt, true) }}</time><span v-else>{{ t('暂无成功记录') }}</span></dd>
           </div>
         </dl>
         <div class="detail-grid">
           <div>
-            <h3>累计处理结果</h3>
+            <h3>{{ t('累计处理结果') }}</h3>
             <dl class="counts">
               <div v-for="[key, label] in outcomes" :key="key">
-                <dt>{{ label }}</dt><dd :data-scheduler="key">{{ snapshot.worker[key] }}</dd>
+                <dt>{{ t(label) }}</dt><dd :data-scheduler="key">{{ snapshot.worker[key] }}</dd>
               </div>
             </dl>
           </div>
           <div>
-            <h3>累计异常次数</h3>
+            <h3>{{ t('累计异常次数') }}</h3>
             <dl class="counts">
               <div v-for="[key, label] in failures" :key="key">
-                <dt>{{ label }}</dt><dd :data-scheduler="key">{{ snapshot.worker[key] }}</dd>
+                <dt>{{ t(label) }}</dt><dd :data-scheduler="key">{{ snapshot.worker[key] }}</dd>
               </div>
             </dl>
           </div>
         </div>
-        <p>任务已变更表示取消、撤销定时或改期等操作使任务不再到期。写入冲突表示更新条件不再满足。这两项都不计入异常次数。</p>
+        <p>{{ t('任务已变更表示取消、撤销定时或改期等操作使任务不再到期。写入冲突表示更新条件不再满足。这两项都不计入异常次数。') }}</p>
       </details>
     </template>
   </section>
@@ -201,7 +204,7 @@ header, summary, .counts > div, .scans > div { justify-content: space-between }
 .title { flex-wrap: wrap; gap: 5px 9px }
 .title svg { color: var(--accent) }
 .title span, p, .observed { font-size: 12px }
-header .text-btn { gap: 6px; min-height: 34px }
+header .text-btn { gap: 6px; min-height: 34px; flex-shrink: 0 }
 .pending { padding: 20px 0 24px }
 .warning { margin: 12px 0 16px; padding: 10px 12px; color: #984b16; background: #fff5e8; border-radius: 8px; line-height: 1.65; overflow-wrap: anywhere }
 .overview, .detail-grid, .scans, .metrics-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px }
@@ -220,7 +223,7 @@ details { border-top: 1px solid var(--line) }
 summary { padding: 13px 0; color: var(--accent); cursor: pointer; list-style: none; flex-wrap: wrap }
 summary::-webkit-details-marker { display: none }
 details[open] summary svg { transform: rotate(180deg) }
-.observed { color: var(--sub) }
+.observed { color: var(--sub); flex-wrap: wrap; row-gap: 3px }
 .scans { color: #53617b; font-size: 12px }
 .scans > div { flex-wrap: wrap }
 .detail-grid { margin: 18px 0 12px }
@@ -234,6 +237,7 @@ details p { margin-bottom: 16px }
   h2 { font-size: 16px }
   .overview, .scans, .detail-grid { grid-template-columns: minmax(0, 1fr); gap: 10px }
   .detail-grid { gap: 16px }
+  .scheduler-health:lang(en) .metrics-row { align-items: end }
   .overview > div { padding: 12px 14px }
   .metrics-row strong, .metrics-row dd[data-scheduler] { font-size: 16px }
 }

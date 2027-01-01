@@ -1,5 +1,6 @@
 build-inputs.txt
 ../server/src/main/resources/delivery-follow-up.json
+../server/src/main/resources/sample-titles.json
 index.html
 src
 public

@@ -9,7 +9,6 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -114,10 +113,7 @@ class WorkbenchQueries {
             args.add(Channel.valueOf(channel).name());
         }
         boolean searching = keyword != null && !keyword.isBlank();
-        if (searching) {
-            where += " AND LOCATE(?, LOWER(summary_title || ' ' || task_id)) > 0";
-            args.add(keyword.strip().toLowerCase(Locale.ROOT));
-        }
+        if (searching) where += SampleTitle.search(keyword, args);
         // Capture before the first read so a concurrent commit can only cause an extra refresh.
         String token = store.changeToken();
         String reportToken = store.reportToken();

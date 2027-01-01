@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { channels, type Task, type Template } from './relay'
+import { t } from './i18n'
+import { channels, taskContent, taskTitle, templateName, type Task, type Template } from './relay'
 
 const props = defineProps<{ before: Task, after: Task, templates: Template[] }>()
 const versions = computed(() => [
-  { id: 'before', label: '上一版', task: props.before },
-  { id: 'after', label: '修订版', task: props.after },
+  { id: 'before', label: t('上一版'), task: props.before },
+  { id: 'after', label: t('修订版'), task: props.after },
 ])
 const changes = computed(() => {
   const { before, after } = props
@@ -26,33 +27,36 @@ const changes = computed(() => {
     common: commonBefore.length,
   }
 })
-function templateName(id: string) {
-  return props.templates.find(t => t.id === id)?.name || id
+function templateLabel(id: string) {
+  const item = props.templates.find(template => template.id === id)
+  return item ? templateName(item) : id
 }
 </script>
 
 <template>
-  <section class="revision-comparison" aria-label="修订前后差异">
+  <section class="revision-comparison" :aria-label="t('修订前后差异')">
     <article v-for="version in versions" :key="version.id" :class="version.id">
       <h3>{{ version.label }}</h3>
-      <strong :class="{ changed: changes.title }">{{ version.task.title }}</strong>
+      <strong :class="{ changed: changes.title }">{{ taskTitle(version.task) }}</strong>
       <div class="metadata">
         <span :class="{ changed: changes.channel }">{{ channels[version.task.channel].name }}</span>
         <span :class="{ changed: changes.template }">
-          {{ templateName(version.task.templateId) }} V{{ version.task.templateVersion ?? 1 }}
+          {{ templateLabel(version.task.templateId) }} V{{ version.task.templateVersion ?? 1 }}
         </span>
       </div>
-      <p :class="[version.id + '-content', { changed: changes.content }]">{{ version.task.content }}</p>
+      <p :class="[version.id + '-content', { changed: changes.content }]">{{ taskContent(version.task) }}</p>
     </article>
     <div class="members-diff">
-      <h3>收件人变化 <span>{{ before.receipts.length }} 人 → {{ after.receipts.length }} 人</span></h3>
-      <p class="added-recipients"><b>新增 {{ changes.added.length }} 人</b>{{ changes.added.join('、') }}</p>
-      <p class="removed-recipients"><b>移除 {{ changes.removed.length }} 人</b>{{ changes.removed.join('、') }}</p>
+      <h3>{{ t('收件人变化') }} <span>{{ t('{before} 人 → {after} 人', { before: before.receipts.length, after: after.receipts.length }) }}</span></h3>
+      <p class="added-recipients"><b>{{ t('新增 {n} 人', { n: changes.added.length }) }}</b>{{ changes.added.join(t('、')) }}</p>
+      <p class="removed-recipients"><b>{{ t('移除 {n} 人', { n: changes.removed.length }) }}</b>{{ changes.removed.join(t('、')) }}</p>
       <p class="recipient-order">
-        {{ changes.common ? '共同收件人的顺序' + (changes.reordered ? '已调整' : '未变') : '没有共同收件人，无法比较顺序。' }}
+        {{ changes.common
+          ? (changes.reordered ? t('共同收件人的顺序已调整') : t('共同收件人的顺序未变'))
+          : t('没有共同收件人，无法比较顺序。') }}
       </p>
       <details>
-        <summary>查看两版完整名单</summary>
+        <summary>{{ t('查看两版完整名单') }}</summary>
         <p v-for="version in versions" :key="version.id">
           <b>{{ version.label }}</b>{{ version.task.receipts.map(r => r.recipient).join(' → ') }}
         </p>
@@ -78,7 +82,7 @@ h3 { font-size: 13px; font-weight: 580; color: #66748c; margin-bottom: 8px }
 article strong { display: block; color: var(--ink); font-size: 14px }
 .metadata { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--sub); margin-top: 6px; font-size: 12px }
 article p { margin-top: 9px; white-space: pre-wrap }
-.members-diff h3 { display: flex; justify-content: space-between; color: var(--ink) }
+.members-diff h3 { display: flex; flex-wrap: wrap; gap: 4px; justify-content: space-between; color: var(--ink) }
 .members-diff h3 span { color: var(--sub); font-weight: 450 }
 .members-diff p { margin-top: 6px; max-height: 120px; overflow-y: auto }
 b { font-weight: 550; margin-right: 8px }
