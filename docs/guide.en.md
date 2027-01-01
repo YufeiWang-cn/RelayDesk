@@ -4,7 +4,7 @@
 
 RelayDesk simulates SMS, email and RCS delivery on your computer. Use demo IDs only. Anyone with access to the console can change roles. **Demo roles do not authenticate users.**
 
-Switch between English and Chinese in the console. The browser remembers your choice if local storage is available. Task names, group names and reviewer comments stay as entered. Changes to examples such as `RD-1006` persist across restarts.
+Select **English** or **简体中文** (Simplified Chinese) in the upper-right corner. The selected language is highlighted. On narrow screens the Chinese label shortens to **中文**. Dialogs show the language you can switch to. Your browser remembers your choice for this address if local storage is available. Task names, group names and reviewer comments stay as entered. Changes to examples such as `RD-1006` persist across restarts.
 
 ## Send your first message
 

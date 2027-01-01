@@ -99,7 +99,7 @@ const hasFilters = computed(() => !!query.value || stage.value !== 'ALL' || chan
         <button class="icon-btn mobile" :aria-label="t('显示导航')" @click="showMenu = true"><Menu/></button>
         <strong>{{ t('多渠道消息投递沙箱') }}</strong>
         <div class="tools">
-          <LanguageSwitch/>
+          <LanguageSwitch expanded/>
           <span class="mode"><i></i>{{ t('本地模拟') }}</span>
           <ActorPicker v-model="actor" :disabled="loading || !!modal"/>
           <button class="icon-btn" :title="t('刷新数据')" :aria-label="t('刷新数据')" :disabled="loading" @click="load()">

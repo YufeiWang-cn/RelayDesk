@@ -4,6 +4,7 @@ import { actorHeaders, createDraft, detailActor } from './actors'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const search = (page: Page) => page.getByRole('searchbox')
+if (process.env.CAPTURE_DOCS) test.use({ deviceScaleFactor: 2 })
 
 async function approveDraft(page: Page) {
   for (const [actor, action, stage] of [
@@ -24,7 +25,27 @@ test('desktop · filters, detail and template navigation', async ({ page }) => {
   const rows = page.locator('tbody tr')
   await expect(rows).toHaveCount(8)
   if (process.env.CAPTURE_DOCS) {
-    await page.screenshot({ path: '../docs/images/console.png', fullPage: true, animations: 'disabled' })
+    // Both README images use the same seeded tasks, clock and viewport.
+    const snapshot = () => rows.evaluateAll(items => items.map(row => [
+      '.task-title small', '.task-count', '.task-stage .badge', '.task-time',
+    ].map(selector => {
+      const cell = row.querySelector(selector)!
+      return selector.endsWith('.badge') ? cell.className : cell.textContent!.replace(/\D/g, '')
+    })))
+    const before = await snapshot()
+    await expect(rows.locator('.task-title small')).toHaveText(
+      Array.from({ length: 8 }, (_, i) => 'RD-' + (1008 - i)))
+    const capture = async (name: string) => {
+      await page.mouse.move(0, 0)
+      await page.evaluate(() => document.fonts.ready)
+      await page.screenshot({ path: '../docs/images/' + name + '.png', fullPage: true, animations: 'disabled' })
+    }
+    await capture('console')
+    await button(page, 'Switch to English').click()
+    await expect(page.getByRole('heading', { name: 'Task list' })).toBeVisible()
+    expect(await snapshot()).toEqual(before)
+    await capture('console-en')
+    await button(page, '切换到中文').click()
   }
   await page.getByRole('button', { name: /^待审核/ }).click()
   await expect(rows).toHaveCount(2)

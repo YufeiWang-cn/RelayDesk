@@ -1,8 +1,16 @@
 # RelayDesk · Local messaging sandbox
 
-[中文](README.md) · [Platform setup](docs/launch.en.md) · [User guide](docs/guide.en.md) · [API examples in Chinese](docs/api.md)
+[简体中文](README.md) · **English** · [Platform setup](docs/launch.en.md) · [User guide](docs/guide.en.md) · [API examples in Chinese](docs/api.md)
 
 RelayDesk simulates SMS, email and RCS campaigns on one computer. Choose a template, prepare a recipient list, switch roles for two reviews and simulate delivery. Inspect individual receipts, schedule a send or retry failed recipients. No real messages are sent. The demo roles do not authenticate users.
+
+**Switch between English and Simplified Chinese (简体中文)** in the upper-right corner of the console. The current language is highlighted. You can also switch in a dialog without losing your edits. If local storage is available, your browser remembers your choice the next time you visit the same address.
+
+Both screenshots show the same eight sample tasks. Select either image to view it at full size.
+
+| English · Tasks | 简体中文 · 群发任务 |
+| :---: | :---: |
+| [![English task dashboard with eight sample tasks, two in review, one ready to send and three completed](docs/images/console-en.png)](docs/images/console-en.png) | [![Simplified Chinese dashboard showing the same eight tasks, channels, recipient counts and approval statuses](docs/images/console.png)](docs/images/console.png) |
 
 ## Start
 
@@ -16,7 +24,7 @@ Use JDK 17, Maven 3.9, Node.js 22 LTS (22.12 or later) and the bundled npm. See 
 
 All platforms can use `node scripts/start.mjs --lang=en`. The first run downloads missing dependencies, builds the console, runs the Java tests and checks the packaged JAR. The launcher waits for recovery to finish before opening [the local workspace](http://127.0.0.1:8080). Keep the terminal open. Stop with Ctrl+C before changing the source or switching ports.
 
-The console starts in Chinese on a new browser profile unless the launcher specifies a language. Select **English** or **中文** in the top bar or a dialog to switch without losing your edits. Your browser remembers the choice for that address when storage is available. The translated preview uses the same saved template and recipient data. User text, API values and CSV headers remain in their original form.
+The first visit defaults to Simplified Chinese unless you specify a language at launch. The translated preview uses the same saved template and recipient data. User text, API values and CSV headers remain in their original form.
 
 The launcher reuses a verified package when its inputs are unchanged. Use `--port=8081` to select another port, `--no-browser` for a terminal session, `--build-only` to stop after preparing the JAR, or `--rebuild` for a forced build. H2 data stays in the project’s `data/` directory. Only run one service per data directory.
 
